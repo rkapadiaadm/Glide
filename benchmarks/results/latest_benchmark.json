@@ -1,9 +1,9 @@
 {
-  "generatedAt" : "2026-12-31T07:05:56.012Z",
+  "generatedAt" : "2026-12-31T07:32:58.270Z",
   "hardware" : {
     "architecture" : "x86_64",
-    "availableRAMBytes" : 15993462784,
-    "availableStorageBytes" : 86801973248,
+    "availableRAMBytes" : 16051093504,
+    "availableStorageBytes" : 86750810112,
     "battery" : {
       "hasBattery" : false,
       "isCharging" : true
@@ -60,7 +60,7 @@
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 4500,
-      "coldCompletionMs" : 1077.085020000115,
+      "coldCompletionMs" : 1136.1581410001963,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 3,
@@ -73,26 +73,26 @@
         "targetPathway" : "browser_dom",
         "title" : "Open a website"
       },
-      "speedupRatio" : 19.304740500176383,
+      "speedupRatio" : 17.460469739013956,
       "status" : "passed",
       "successes" : 3,
-      "timeToFirstActionMs" : 233.10336649999954,
+      "timeToFirstActionMs" : 257.72502500005066,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 2,
-        "maxMs" : 251.43891000002623,
-        "meanMs" : 233.10336649999954,
-        "minMs" : 214.76782299997285,
-        "p50Ms" : 233.10336649999954,
-        "p95Ms" : 249.60535565002357,
-        "p99Ms" : 251.0721991300257
+        "maxMs" : 260.4950289996341,
+        "meanMs" : 257.72502500005066,
+        "minMs" : 254.95502100046724,
+        "p50Ms" : 257.72502500005066,
+        "p95Ms" : 260.21802859967573,
+        "p99Ms" : 260.4396289196424
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 1200,
-      "coldCompletionMs" : 1.98728400003165,
+      "coldCompletionMs" : 2.473848999477923,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -105,26 +105,26 @@
         "targetPathway" : "native_api",
         "title" : "Create a folder"
       },
-      "speedupRatio" : 674.3978891917052,
+      "speedupRatio" : 449.4414005170319,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 1.7793649998493493,
+      "timeToFirstActionMs" : 2.6699810000136495,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 2.085011000279337,
-        "meanMs" : 1.776891600061208,
-        "minMs" : 1.475455000065267,
-        "p50Ms" : 1.7793649998493493,
-        "p95Ms" : 2.0465452002361415,
-        "p99Ms" : 2.077317840270698
+        "maxMs" : 5.360022000037134,
+        "meanMs" : 2.8959917997941376,
+        "minMs" : 1.8014509994536638,
+        "p50Ms" : 2.6699810000136495,
+        "p95Ms" : 4.840780800022184,
+        "p99Ms" : 5.2561737600341445
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 1800,
-      "coldCompletionMs" : 9.03870700020343,
+      "coldCompletionMs" : 11.402036999352276,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -137,26 +137,26 @@
         "targetPathway" : "native_api",
         "title" : "Rename a file"
       },
-      "speedupRatio" : 226.12505695999303,
+      "speedupRatio" : 171.07033386048573,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 7.960196999832988,
+      "timeToFirstActionMs" : 10.521987999789417,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 8.848261999897659,
-        "meanMs" : 7.989408599864691,
-        "minMs" : 7.496243999805301,
-        "p50Ms" : 7.960196999832988,
-        "p95Ms" : 8.677394799888134,
-        "p99Ms" : 8.814088559895755
+        "maxMs" : 12.338071000762284,
+        "meanMs" : 10.6812346002087,
+        "minMs" : 9.482540000230074,
+        "p50Ms" : 10.521987999789417,
+        "p95Ms" : 12.166149600595237,
+        "p99Ms" : 12.303686720728875
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 25000,
-      "coldCompletionMs" : 648.7607769998722,
+      "coldCompletionMs" : 773.6399329993874,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 4,
@@ -169,26 +169,26 @@
         "targetPathway" : "native_api",
         "title" : "Organize 100 test files"
       },
-      "speedupRatio" : 43.22882393953448,
+      "speedupRatio" : 33.34514907575177,
       "status" : "passed",
       "successes" : 4,
-      "timeToFirstActionMs" : 578.3178380001336,
+      "timeToFirstActionMs" : 749.7342400001362,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 3,
-        "maxMs" : 602.9902650001459,
-        "meanMs" : 586.0882850000635,
-        "minMs" : 576.9567519999109,
-        "p50Ms" : 578.3178380001336,
-        "p95Ms" : 600.5230223001447,
-        "p99Ms" : 602.4968164601456
+        "maxMs" : 751.9992880001664,
+        "meanMs" : 733.808246666876,
+        "minMs" : 699.6912120003253,
+        "p50Ms" : 749.7342400001362,
+        "p95Ms" : 751.7727832001634,
+        "p99Ms" : 751.9539870401658
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 1500,
-      "coldCompletionMs" : 18.889620000030845,
+      "coldCompletionMs" : 16.51285000052303,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -201,26 +201,26 @@
         "targetPathway" : "native_api",
         "title" : "Search for a document"
       },
-      "speedupRatio" : 83.80955318270306,
+      "speedupRatio" : 96.49713470707242,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 17.897721000015736,
+      "timeToFirstActionMs" : 15.544503000564873,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 18.777420999947935,
-        "meanMs" : 17.241240399889648,
-        "minMs" : 14.752270999830216,
-        "p50Ms" : 17.897721000015736,
-        "p95Ms" : 18.775848399940877,
-        "p99Ms" : 18.777106479946525
+        "maxMs" : 22.25806500017643,
+        "meanMs" : 16.89513180013746,
+        "minMs" : 14.752950999885798,
+        "p50Ms" : 15.544503000564873,
+        "p95Ms" : 21.19959500003606,
+        "p99Ms" : 22.046371000148355
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 2200,
-      "coldCompletionMs" : 7.68404099997133,
+      "coldCompletionMs" : 9.39408400002867,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -233,26 +233,26 @@
         "targetPathway" : "native_api",
         "title" : "Create a text document"
       },
-      "speedupRatio" : 280.62785123357094,
+      "speedupRatio" : 238.7175831007349,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 7.83956400025636,
+      "timeToFirstActionMs" : 9.215911000035703,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 8.432043000124395,
-        "meanMs" : 7.902702400088311,
-        "minMs" : 7.58519299980253,
-        "p50Ms" : 7.83956400025636,
-        "p95Ms" : 8.358368000108749,
-        "p99Ms" : 8.417308000121265
+        "maxMs" : 9.64434300083667,
+        "meanMs" : 9.193382000178099,
+        "minMs" : 8.80874800030142,
+        "p50Ms" : 9.215911000035703,
+        "p95Ms" : 9.580458800680935,
+        "p99Ms" : 9.631566160805523
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 5000,
-      "coldCompletionMs" : 8.806636000052094,
+      "coldCompletionMs" : 9.037665999494493,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -265,26 +265,26 @@
         "targetPathway" : "native_api",
         "title" : "Populate a spreadsheet"
       },
-      "speedupRatio" : 680.5984257124803,
+      "speedupRatio" : 561.8802671379781,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 7.346475999802351,
+      "timeToFirstActionMs" : 8.898692999966443,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 8.231921999715269,
-        "meanMs" : 7.398980400059372,
-        "minMs" : 6.803385000210255,
-        "p50Ms" : 7.346475999802351,
-        "p95Ms" : 8.112217399850488,
-        "p99Ms" : 8.207981079742313
+        "maxMs" : 9.458316000178456,
+        "meanMs" : 9.075231399945915,
+        "minMs" : 8.741678999736905,
+        "p50Ms" : 8.898692999966443,
+        "p95Ms" : 9.446051400154829,
+        "p99Ms" : 9.455863080173732
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 6000,
-      "coldCompletionMs" : 13.531154000200331,
+      "coldCompletionMs" : 17.177978000603616,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -297,26 +297,26 @@
         "targetPathway" : "native_api",
         "title" : "Generate a chart"
       },
-      "speedupRatio" : 438.4350586669264,
+      "speedupRatio" : 396.10920413540765,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 13.685037000104785,
+      "timeToFirstActionMs" : 15.147338000126183,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 14.948511000256985,
-        "meanMs" : 13.796105800103396,
-        "minMs" : 12.667038999963552,
-        "p50Ms" : 13.685037000104785,
-        "p95Ms" : 14.84066300019622,
-        "p99Ms" : 14.926941400244832
+        "maxMs" : 16.45343599934131,
+        "meanMs" : 15.56318200007081,
+        "minMs" : 14.842574000358582,
+        "p50Ms" : 15.147338000126183,
+        "p95Ms" : 16.418995399586855,
+        "p99Ms" : 16.44654787939042
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 3500,
-      "coldCompletionMs" : 7.447648999746889,
+      "coldCompletionMs" : 9.1484550004825,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -329,26 +329,26 @@
         "targetPathway" : "native_api",
         "title" : "Export a PDF"
       },
-      "speedupRatio" : 457.5068309065617,
+      "speedupRatio" : 372.35904351886984,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 7.650158999953419,
+      "timeToFirstActionMs" : 9.399529999122024,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 7.884630000218749,
-        "meanMs" : 7.64580040005967,
-        "minMs" : 7.436579000204802,
-        "p50Ms" : 7.650158999953419,
-        "p95Ms" : 7.840910200215876,
-        "p99Ms" : 7.875886040218174
+        "maxMs" : 10.613076999783516,
+        "meanMs" : 9.336666599847376,
+        "minMs" : 8.12787100020796,
+        "p50Ms" : 9.399529999122024,
+        "p95Ms" : 10.381191599927842,
+        "p99Ms" : 10.56669991981238
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 2500,
-      "coldCompletionMs" : 6.941203999798745,
+      "coldCompletionMs" : 9.028299999423325,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -361,26 +361,26 @@
         "targetPathway" : "native_api",
         "title" : "Create a reminder"
       },
-      "speedupRatio" : 312.81672692601984,
+      "speedupRatio" : 252.89225282349972,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 7.991900000255555,
+      "timeToFirstActionMs" : 9.885633000172675,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 10.381903999950737,
-        "meanMs" : 8.267765200138092,
-        "minMs" : 7.032955000177026,
-        "p50Ms" : 7.991900000255555,
-        "p95Ms" : 9.912968599982559,
-        "p99Ms" : 10.288116919957101
+        "maxMs" : 11.8947080001235,
+        "meanMs" : 10.345712200179696,
+        "minMs" : 9.424544000066817,
+        "p50Ms" : 9.885633000172675,
+        "p95Ms" : 11.676391400210559,
+        "p99Ms" : 11.851044680140912
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 4000,
-      "coldCompletionMs" : 8.706918000243604,
+      "coldCompletionMs" : 9.35246799979359,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -393,26 +393,26 @@
         "targetPathway" : "native_api",
         "title" : "Prepare a calendar event"
       },
-      "speedupRatio" : 491.22735488806484,
+      "speedupRatio" : 380.3833998431569,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 8.142868999857455,
+      "timeToFirstActionMs" : 10.515705999918282,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 12.241833999752998,
-        "meanMs" : 8.829037399962544,
-        "minMs" : 7.6025350000709295,
-        "p50Ms" : 8.142868999857455,
-        "p95Ms" : 11.445003199856728,
-        "p99Ms" : 12.082467839773745
+        "maxMs" : 11.591723999939859,
+        "meanMs" : 10.639104999788106,
+        "minMs" : 9.7609699992463,
+        "p50Ms" : 10.515705999918282,
+        "p95Ms" : 11.464935999922455,
+        "p99Ms" : 11.566366399936378
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 3200,
-      "coldCompletionMs" : 8.011952999979258,
+      "coldCompletionMs" : 10.969634000211954,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -425,26 +425,26 @@
         "targetPathway" : "deterministic_local",
         "title" : "Draft an email"
       },
-      "speedupRatio" : 347.94234508120394,
+      "speedupRatio" : 334.8116313046323,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 9.196926000062376,
+      "timeToFirstActionMs" : 9.557613000273705,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 10.921933999750763,
-        "meanMs" : 9.159115000069141,
-        "minMs" : 7.913722000084817,
-        "p50Ms" : 9.196926000062376,
-        "p95Ms" : 10.695411399845034,
-        "p99Ms" : 10.876629479769617
+        "maxMs" : 10.174479000270367,
+        "meanMs" : 9.49977300018072,
+        "minMs" : 8.718470999971032,
+        "p50Ms" : 9.557613000273705,
+        "p95Ms" : 10.172945000231266,
+        "p99Ms" : 10.174172200262547
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 3000,
-      "coldCompletionMs" : 8.96914599975571,
+      "coldCompletionMs" : 10.300713000819087,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -457,26 +457,26 @@
         "targetPathway" : "native_api",
         "title" : "Extract information from a PDF"
       },
-      "speedupRatio" : 299.2580196739428,
+      "speedupRatio" : 295.9523485162334,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 10.024793999735266,
+      "timeToFirstActionMs" : 10.136766999959946,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 13.723768999800086,
-        "meanMs" : 10.575999999977649,
-        "minMs" : 9.124154000077397,
-        "p50Ms" : 10.024793999735266,
-        "p95Ms" : 13.058381199836731,
-        "p99Ms" : 13.590691439807415
+        "maxMs" : 10.702564000152051,
+        "meanMs" : 10.179698999971151,
+        "minMs" : 9.679020999930799,
+        "p50Ms" : 10.136766999959946,
+        "p95Ms" : 10.66898600012064,
+        "p99Ms" : 10.695848400145769
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 4200,
-      "coldCompletionMs" : 31.22454100009054,
+      "coldCompletionMs" : 33.2482299990952,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -489,26 +489,26 @@
         "targetPathway" : "native_api",
         "title" : "Summarize multiple documents"
       },
-      "speedupRatio" : 130.83417220252488,
+      "speedupRatio" : 113.15357809792438,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 32.10170500027016,
+      "timeToFirstActionMs" : 37.11769500002265,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 32.7917999997735,
-        "meanMs" : 31.350075200013816,
-        "minMs" : 27.92033899994567,
-        "p50Ms" : 32.10170500027016,
-        "p95Ms" : 32.77063519982621,
-        "p99Ms" : 32.787567039784044
+        "maxMs" : 37.381678000092506,
+        "meanMs" : 36.320639999955894,
+        "minMs" : 33.2359499996528,
+        "p50Ms" : 37.11769500002265,
+        "p95Ms" : 37.34708280004561,
+        "p99Ms" : 37.37475896008313
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 5500,
-      "coldCompletionMs" : 427.7406600001268,
+      "coldCompletionMs" : 430.75414299964905,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 3,
@@ -521,20 +521,20 @@
         "targetPathway" : "browser_dom",
         "title" : "Complete a local test form"
       },
-      "speedupRatio" : 13.211601191560531,
+      "speedupRatio" : 12.060400049121712,
       "status" : "passed",
       "successes" : 3,
-      "timeToFirstActionMs" : 416.3007890000008,
+      "timeToFirstActionMs" : 456.0379404993728,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 2,
-        "maxMs" : 423.51743800006807,
-        "meanMs" : 416.3007890000008,
-        "minMs" : 409.08413999993354,
-        "p50Ms" : 416.3007890000008,
-        "p95Ms" : 422.79577310006135,
-        "p99Ms" : 423.3731050200667
+        "maxMs" : 480.0940729994327,
+        "meanMs" : 456.0379404993728,
+        "minMs" : 431.9818079993129,
+        "p50Ms" : 456.0379404993728,
+        "p95Ms" : 477.68845974942667,
+        "p99Ms" : 479.61295034943146
       }
     },
     {
@@ -559,7 +559,7 @@
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 3800,
-      "coldCompletionMs" : 11.48163800034672,
+      "coldCompletionMs" : 8.766348999924958,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -572,26 +572,26 @@
         "targetPathway" : "native_api",
         "title" : "Process a CSV"
       },
-      "speedupRatio" : 464.2758658730611,
+      "speedupRatio" : 411.2005399908569,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 8.184789000079036,
+      "timeToFirstActionMs" : 9.241233000531793,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 11.219965999945998,
-        "meanMs" : 8.630270399991423,
-        "minMs" : 7.462813000194728,
-        "p50Ms" : 8.184789000079036,
-        "p95Ms" : 10.613632999919353,
-        "p99Ms" : 11.098699399940669
+        "maxMs" : 9.965929999947548,
+        "meanMs" : 9.138856399990619,
+        "minMs" : 7.9743339996784925,
+        "p50Ms" : 9.241233000531793,
+        "p95Ms" : 9.848505000025034,
+        "p99Ms" : 9.942444999963046
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 2800,
-      "coldCompletionMs" : 14.056716999970376,
+      "coldCompletionMs" : 13.543712999671698,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -604,26 +604,26 @@
         "targetPathway" : "deterministic_local",
         "title" : "Compare two documents"
       },
-      "speedupRatio" : 184.87634875402708,
+      "speedupRatio" : 195.81980660783995,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 15.14525800012052,
+      "timeToFirstActionMs" : 14.298860000446439,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 15.789307999890298,
-        "meanMs" : 14.63357740007341,
-        "minMs" : 13.228114000055939,
-        "p50Ms" : 15.14525800012052,
-        "p95Ms" : 15.672846999950707,
-        "p99Ms" : 15.76601579990238
+        "maxMs" : 14.61211199965328,
+        "meanMs" : 14.039642000198365,
+        "minMs" : 12.979319999925792,
+        "p50Ms" : 14.298860000446439,
+        "p95Ms" : 14.550674399733543,
+        "p99Ms" : 14.599824479669332
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 3500,
-      "coldCompletionMs" : 2.0880510001443326,
+      "coldCompletionMs" : 1.8688719999045134,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -636,26 +636,26 @@
         "targetPathway" : "native_api",
         "title" : "Create a project folder structure"
       },
-      "speedupRatio" : 1973.8693533658336,
+      "speedupRatio" : 2247.1361855345144,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 1.7731670001521707,
+      "timeToFirstActionMs" : 1.5575379999354482,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 1.9286620002239943,
-        "meanMs" : 1.7080292001366615,
-        "minMs" : 1.4981960002332926,
-        "p50Ms" : 1.7731670001521707,
-        "p95Ms" : 1.8978558001108468,
-        "p99Ms" : 1.9225007602013648
+        "maxMs" : 1.828541999682784,
+        "meanMs" : 1.6028977999463678,
+        "minMs" : 1.4366349996998906,
+        "p50Ms" : 1.5575379999354482,
+        "p95Ms" : 1.7933121997863055,
+        "p99Ms" : 1.8214960397034883
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 6500,
-      "coldCompletionMs" : 11.2976979999803,
+      "coldCompletionMs" : 10.373987999744713,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -668,26 +668,26 @@
         "targetPathway" : "deterministic_local",
         "title" : "Execute a saved workflow"
       },
-      "speedupRatio" : 700.6079228928655,
+      "speedupRatio" : 582.8254084913777,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 9.27765699988231,
+      "timeToFirstActionMs" : 11.152567999437451,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 10.53497299971059,
-        "meanMs" : 9.53325899988413,
-        "minMs" : 8.767269999720156,
-        "p50Ms" : 9.27765699988231,
-        "p95Ms" : 10.47410619975999,
-        "p99Ms" : 10.52279963972047
+        "maxMs" : 13.420494999736547,
+        "meanMs" : 11.529560799896718,
+        "minMs" : 10.000258999876678,
+        "p50Ms" : 11.152567999437451,
+        "p95Ms" : 13.204208999872208,
+        "p99Ms" : 13.37723779976368
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 1200,
-      "coldCompletionMs" : 2.8331999997608364,
+      "coldCompletionMs" : 1.2630289997905493,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -700,26 +700,26 @@
         "targetPathway" : "semantic_accessibility",
         "title" : "Locate a UI control"
       },
-      "speedupRatio" : 1265.8254549155408,
+      "speedupRatio" : 1361.547626639254,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 0.9479980003088713,
+      "timeToFirstActionMs" : 0.8813499994575977,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 1.0338840000331402,
-        "meanMs" : 0.9222406000830233,
-        "minMs" : 0.8126099999062717,
-        "p50Ms" : 0.9479980003088713,
-        "p95Ms" : 1.0251322000287473,
-        "p99Ms" : 1.0321336400322616
+        "maxMs" : 0.9316640002653003,
+        "meanMs" : 0.8721585998311638,
+        "minMs" : 0.8008770002052188,
+        "p50Ms" : 0.8813499994575977,
+        "p95Ms" : 0.9221840001642704,
+        "p99Ms" : 0.9297680002450943
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 1500,
-      "coldCompletionMs" : 0.24392300006002188,
+      "coldCompletionMs" : 0.2526480006054044,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -732,26 +732,26 @@
         "targetPathway" : "deterministic_local",
         "title" : "Respond to an interrupted command"
       },
-      "speedupRatio" : 46916.05167756693,
+      "speedupRatio" : 46244.912798334895,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 0.031971999909728765,
+      "timeToFirstActionMs" : 0.03243600018322468,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 0.04438399989157915,
-        "meanMs" : 0.03436659993603826,
-        "minMs" : 0.031024999916553497,
-        "p50Ms" : 0.031971999909728765,
-        "p95Ms" : 0.0421349998563528,
-        "p99Ms" : 0.043934199884533884
+        "maxMs" : 0.03906300012022257,
+        "meanMs" : 0.03375899996608496,
+        "minMs" : 0.031802999787032604,
+        "p50Ms" : 0.03243600018322468,
+        "p95Ms" : 0.0379636000841856,
+        "p99Ms" : 0.038843120113015175
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 2500,
-      "coldCompletionMs" : 0.9109160001389682,
+      "coldCompletionMs" : 0.8857950000092387,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -764,26 +764,26 @@
         "targetPathway" : "semantic_accessibility",
         "title" : "Recover from an unexpected dialog"
       },
-      "speedupRatio" : 2953.2116774828987,
+      "speedupRatio" : 2944.033916546739,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 0.8465359997935593,
+      "timeToFirstActionMs" : 0.8491749996319413,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 0.9832960003986955,
-        "meanMs" : 0.8715664001181722,
-        "minMs" : 0.7759239999577403,
-        "p50Ms" : 0.8465359997935593,
-        "p95Ms" : 0.9698914003558456,
-        "p99Ms" : 0.9806150803901255
+        "maxMs" : 0.9325000001117587,
+        "meanMs" : 0.8529904000461102,
+        "minMs" : 0.7890840005129576,
+        "p50Ms" : 0.8491749996319413,
+        "p95Ms" : 0.9164660001173616,
+        "p99Ms" : 0.9292932001128793
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 1000,
-      "coldCompletionMs" : 0.40899599995464087,
+      "coldCompletionMs" : 0.387041000649333,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -796,26 +796,26 @@
         "targetPathway" : "native_api",
         "title" : "Handle a missing file"
       },
-      "speedupRatio" : 12050.515765160297,
+      "speedupRatio" : 12974.20740552494,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 0.08298399997875094,
+      "timeToFirstActionMs" : 0.07707599923014641,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 0.2022919999435544,
-        "meanMs" : 0.12376979999244213,
-        "minMs" : 0.07510000001639128,
-        "p50Ms" : 0.08298399997875094,
-        "p95Ms" : 0.1981429999694228,
-        "p99Ms" : 0.20146219994872808
+        "maxMs" : 0.18045200034976006,
+        "meanMs" : 0.0989674000069499,
+        "minMs" : 0.07597499992698431,
+        "p50Ms" : 0.07707599923014641,
+        "p95Ms" : 0.1614258002489805,
+        "p99Ms" : 0.17664676032960414
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 2400,
-      "coldCompletionMs" : 12.035400999709964,
+      "coldCompletionMs" : 11.218817999586463,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -828,26 +828,26 @@
         "targetPathway" : "deterministic_local",
         "title" : "Undo a reversible operation"
       },
-      "speedupRatio" : 209.5663365192434,
+      "speedupRatio" : 251.12617008122237,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 11.452221000101417,
+      "timeToFirstActionMs" : 9.556948999874294,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 13.297369999811053,
-        "meanMs" : 11.53600360006094,
-        "minMs" : 10.143821000121534,
-        "p50Ms" : 11.452221000101417,
-        "p95Ms" : 13.018315199855715,
-        "p99Ms" : 13.241559039819986
+        "maxMs" : 10.151087999343872,
+        "meanMs" : 9.546961399912835,
+        "minMs" : 8.855161000043154,
+        "p50Ms" : 9.556948999874294,
+        "p95Ms" : 10.150280799530446,
+        "p99Ms" : 10.150926559381187
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 500,
-      "coldCompletionMs" : 0.14213600009679794,
+      "coldCompletionMs" : 0.14624399971216917,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -860,26 +860,26 @@
         "targetPathway" : "deterministic_local",
         "title" : "Cancel a running task"
       },
-      "speedupRatio" : 548245.6383823375,
+      "speedupRatio" : 556792.3868075887,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 0.0009119999594986439,
+      "timeToFirstActionMs" : 0.0008980007842183113,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 0.0018710000440478325,
-        "meanMs" : 0.0011200000531971454,
-        "minMs" : 0.0008749999105930328,
-        "p50Ms" : 0.0009119999594986439,
-        "p95Ms" : 0.0017082001082599162,
-        "p99Ms" : 0.0018384400568902492
+        "maxMs" : 0.001715000718832016,
+        "meanMs" : 0.0010886002331972123,
+        "minMs" : 0.0008729994297027588,
+        "p50Ms" : 0.0008980007842183113,
+        "p95Ms" : 0.0015856005251407622,
+        "p99Ms" : 0.0016891206800937653
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 400,
-      "coldCompletionMs" : 0.6686359997838736,
+      "coldCompletionMs" : 0.318490999750793,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -892,26 +892,26 @@
         "targetPathway" : "deterministic_local",
         "title" : "Process a batch of images"
       },
-      "speedupRatio" : 1262.7936772912153,
+      "speedupRatio" : 1450.6787331631112,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 0.31675800029188395,
+      "timeToFirstActionMs" : 0.27573300059884787,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 0.3776940000243485,
-        "meanMs" : 0.33031420009210705,
-        "minMs" : 0.2920150002464652,
-        "p50Ms" : 0.31675800029188395,
-        "p95Ms" : 0.3751662000082433,
-        "p99Ms" : 0.37718844002112745
+        "maxMs" : 0.3679940002039075,
+        "meanMs" : 0.29443220030516387,
+        "minMs" : 0.27160600014030933,
+        "p50Ms" : 0.27573300059884787,
+        "p95Ms" : 0.35131160020828245,
+        "p99Ms" : 0.3646575202047825
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 12000,
-      "coldCompletionMs" : 17.393467999994755,
+      "coldCompletionMs" : 17.702866000123322,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -924,26 +924,26 @@
         "targetPathway" : "native_api",
         "title" : "Produce a weekly report from test data"
       },
-      "speedupRatio" : 580.3448515412058,
+      "speedupRatio" : 737.1852779319214,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 20.677361000329256,
+      "timeToFirstActionMs" : 16.27813300024718,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 25.892714999616146,
-        "meanMs" : 21.39882260011509,
-        "minMs" : 17.99169800011441,
-        "p50Ms" : 20.677361000329256,
-        "p95Ms" : 25.425522999744864,
-        "p99Ms" : 25.79927659964189
+        "maxMs" : 19.427923999726772,
+        "meanMs" : 16.81636700015515,
+        "minMs" : 15.379362000152469,
+        "p50Ms" : 16.27813300024718,
+        "p95Ms" : 19.031355599872768,
+        "p99Ms" : 19.34861031975597
       }
     },
     {
       "aiCallsPerRun" : 0,
       "baselineCompletionMs" : 18000,
-      "coldCompletionMs" : 31.751662999857217,
+      "coldCompletionMs" : 31.98761200066656,
       "failures" : 0,
       "notes" : "Verified on Linux x86_64",
       "runs" : 6,
@@ -956,20 +956,20 @@
         "targetPathway" : "native_api",
         "title" : "Complete a multi-application workflow"
       },
-      "speedupRatio" : 533.6255387779681,
+      "speedupRatio" : 525.214834753685,
       "status" : "passed",
       "successes" : 6,
-      "timeToFirstActionMs" : 33.731518999673426,
+      "timeToFirstActionMs" : 34.271689999848604,
       "verificationPassed" : true,
       "visualInteractionsPerRun" : 0,
       "warmCompletion" : {
         "count" : 5,
-        "maxMs" : 40.46590299997479,
-        "meanMs" : 35.274678599927576,
-        "minMs" : 32.62710899999365,
-        "p50Ms" : 33.731518999673426,
-        "p95Ms" : 39.600684199947864,
-        "p99Ms" : 40.2928592399694
+        "maxMs" : 35.036411999724805,
+        "meanMs" : 33.7272488001734,
+        "minMs" : 31.86278699990362,
+        "p50Ms" : 34.271689999848604,
+        "p95Ms" : 34.94868359994143,
+        "p99Ms" : 35.01886631976813
       }
     }
   ]

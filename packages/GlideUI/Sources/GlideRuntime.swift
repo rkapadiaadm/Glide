@@ -34,8 +34,9 @@ public struct LocalRuntimeProbe: Codable, Sendable, Equatable {
 public actor GlideRuntime {
     public let database: SQLiteDatabase
     public let hardware: HardwareProfile
-    public let emergencyStop: EmergencyStopController
+    public nonisolated let emergencyStop: EmergencyStopController
     public let permissionManager: PermissionManager
+    public let permissionStore: PermissionPersistenceStore
     public let policyEngine: SecurityPolicyEngine
     public let secretStore: any SecretStore
     public let memoryEngine: MemoryEngine
@@ -44,6 +45,7 @@ public actor GlideRuntime {
     public let settings: SettingsStore
     public let contextManager: ContextManager
     public let modelRouter: ModelRouter
+    public let localModelManager: LocalModelManager
     public let voiceCoordinator: StreamingTranscriptCoordinator
     public let vad: VoiceActivityDetector
     public let accessibility: any AccessibilityProvider
@@ -82,6 +84,7 @@ public actor GlideRuntime {
         self.hardware = HardwareDetector().detect()
         self.emergencyStop = EmergencyStopController()
         self.permissionManager = PermissionManager()
+        self.permissionStore = PermissionPersistenceStore(database: db)
         self.policyEngine = SecurityPolicyEngine(permissionManager: permissionManager, emergencyStop: emergencyStop)
 
         #if os(macOS)
@@ -98,6 +101,7 @@ public actor GlideRuntime {
         self.settings = SettingsStore(database: db)
         self.contextManager = ContextManager()
         self.modelRouter = ModelRouter(hardware: hardware, routingMode: .localPreferred)
+        self.localModelManager = LocalModelManager()
         self.voiceCoordinator = StreamingTranscriptCoordinator()
         self.vad = VoiceActivityDetector()
         self.axCache = ValidatedElementCache()
@@ -138,22 +142,80 @@ public actor GlideRuntime {
         self.workflowEngine = WorkflowEngine(executor: executor, database: db)
         self.recorder = TeachGlideRecorder()
         self.scheduler = WorkflowScheduler(workflowEngine: workflowEngine, database: db)
+
+        // Hydrate persisted permissions, workflows, and scheduled jobs from SQLite across restarts
+        try? await permissionStore.hydrate(into: permissionManager)
+        try? await workflowEngine.loadFromDatabase()
+        try? await scheduler.loadFromDatabase()
     }
 
     public func setOperatingMode(_ mode: OperatingMode) async {
         self.operatingMode = mode
         await contextManager.setOperatingMode(mode)
+        try? await settings.set(mode.rawValue, forKey: "operating_mode")
         try? await audit.logEvent(eventType: "mode.switch", actor: "user", severity: "info", subject: mode.rawValue)
     }
 
     public func authorizeFolder(_ path: String) async {
-        await permissionManager.authorizeFolder(path)
-        try? await audit.logEvent(eventType: "permission.folder_allow", actor: "user", severity: "info", subject: path)
+        let canonical = PermissionManager.canonicalPath(path)
+        await permissionManager.authorizeFolder(canonical)
+        let grant = PermissionGrant(scopeType: .folder, scopeIdentifier: canonical, capability: "read_write", decision: .allow)
+        try? await permissionStore.saveGrant(grant)
+        try? await audit.logEvent(eventType: "permission.folder_allow", actor: "user", severity: "info", subject: canonical)
     }
 
     public func authorizeApplication(_ appName: String) async {
         await permissionManager.authorizeApplication(appName)
+        let grant = PermissionGrant(scopeType: .application, scopeIdentifier: appName, capability: "control", decision: .allow)
+        try? await permissionStore.saveGrant(grant)
         try? await audit.logEvent(eventType: "permission.app_allow", actor: "user", severity: "info", subject: appName)
+    }
+
+    public func revokePermission(scopeType: PermissionScopeType, scopeIdentifier: String, capability: String) async {
+        await permissionManager.revoke(scopeType: scopeType, scopeIdentifier: scopeIdentifier, capability: capability)
+        let revoked = PermissionGrant(scopeType: scopeType, scopeIdentifier: scopeIdentifier, capability: capability, decision: .deny, revokedAt: GlideClock.nowISO8601())
+        try? await permissionStore.saveGrant(revoked)
+        try? await audit.logEvent(eventType: "permission.revoke", actor: "user", severity: "security", subject: "\(scopeType.rawValue):\(scopeIdentifier)")
+    }
+
+    /// Creates a versioned, token-authenticated local IPC router bound directly to this runtime.
+    public func makeAuthenticatedIPCRouter(sessionToken: String = GlideIPCRouter.generateSessionToken()) async -> GlideIPCRouter {
+        let router = GlideIPCRouter(sessionToken: sessionToken)
+        await router.register(method: "ping") { _ in
+            ["status": "ok", "version": "1.0.0-rc1"]
+        }
+        await router.register(method: "hardware") { [hardware] _ in
+            [
+                "os": hardware.osName,
+                "arch": hardware.architecture,
+                "cpu": hardware.cpuBrand,
+                "memory_tier": hardware.memoryTier.rawValue,
+                "ram_gb": String(format: "%.1f", hardware.totalRAMGB),
+            ]
+        }
+        await router.register(method: "command") { [weak self] params in
+            guard let self else { throw GlideError.cancelled }
+            let text = params["text"] ?? ""
+            let outcome = await self.handleUserCommand(text)
+            return [
+                "status": outcome.status,
+                "summary": outcome.summary,
+                "latency_ms": String(format: "%.3f", outcome.latencyMs),
+            ]
+        }
+        await router.register(method: "memory.search") { [weak self] params in
+            guard let self else { throw GlideError.cancelled }
+            let q = params["query"] ?? ""
+            let hits = try await self.memoryEngine.search(query: q, limit: 10)
+            let joined = hits.map { "\($0.record.key): \($0.record.content)" }.joined(separator: "\n")
+            return ["count": "\(hits.count)", "results": joined]
+        }
+        await router.register(method: "emergency_stop") { [weak self] _ in
+            guard let self else { throw GlideError.cancelled }
+            let ms = self.emergencyStop.trigger(reason: "IPC emergency stop")
+            return ["stopped": "true", "latency_ms": String(format: "%.3f", ms)]
+        }
+        return router
     }
 
     /// Probes common local OpenAI-compatible inference servers (SwiftLM/MLX, Ollama, llama-server) without cloud traffic.

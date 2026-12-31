@@ -75,7 +75,7 @@ public actor UpdateManager {
     public let currentVersion: SemanticVersion
     public let channel: String
 
-    public init(currentVersion: SemanticVersion = SemanticVersion(major: 0, minor: 1, patch: 0, prerelease: "alpha"), channel: String = "stable") {
+    public init(currentVersion: SemanticVersion = SemanticVersion(major: 1, minor: 0, patch: 0, prerelease: "rc1"), channel: String = "stable") {
         self.currentVersion = currentVersion
         self.channel = channel
     }

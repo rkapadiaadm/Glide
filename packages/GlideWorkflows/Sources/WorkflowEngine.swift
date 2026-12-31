@@ -110,6 +110,29 @@ public actor WorkflowEngine {
         )
     }
 
+    public func loadFromDatabase() async throws {
+        let rows = try await database.query(
+            """
+            SELECT wv.definition_json
+            FROM workflows w
+            JOIN workflow_versions wv ON wv.workflow_id = w.id AND wv.version_number = w.current_version
+            WHERE w.is_enabled = 1;
+            """
+        )
+        let decoder = JSONDecoder()
+        for row in rows {
+            if let json = row["definition_json"]?.stringValue,
+               let wf = try? decoder.decode(WorkflowDefinition.self, from: Data(json.utf8)) {
+                workflows[wf.id] = wf
+            }
+        }
+    }
+
+    public func delete(id: String) async throws {
+        workflows.removeValue(forKey: id)
+        try await database.execute("DELETE FROM workflows WHERE id = ?;", parameters: [.text(id)])
+    }
+
     public func get(id: String) -> WorkflowDefinition? {
         workflows[id]
     }

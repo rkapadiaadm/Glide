@@ -1,7 +1,7 @@
 {
   "project": "Glide",
-  "version": "0.1.0-alpha",
-  "updatedAt": "2026-12-30T23:02:00Z",
+  "version": "1.0.0-rc1",
+  "updatedAt": "2026-12-31T07:34:00Z",
   "tasks": [
     {
       "id": "P0-01",

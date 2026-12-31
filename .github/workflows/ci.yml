@@ -50,8 +50,8 @@ jobs:
       - name: Upload Glide.dmg Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Glide-macOS-arm64-dev-dmg
-          path: dist/Glide-0.1.0-arm64.dmg
+          name: Glide-macOS-arm64-rc1-dmg
+          path: dist/Glide-1.0.0-rc1-arm64.dmg
 
   linux-x86_64:
     name: Ubuntu 24.04 Linux (Core Build, Test & Benchmarks)

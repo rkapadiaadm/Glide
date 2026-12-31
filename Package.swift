@@ -125,7 +125,7 @@ let package = Package(
                 "GlideCore", "GlideDiagnostics", "GlideSecurity", "GlideMemory",
                 "GlideModels", "GlideVoice", "GlideAccessibility", "GlidePerception",
                 "GlideConnectors", "GlidePlugins", "GlidePlanner", "GlideExecutor",
-                "GlideWorkflows", "GlideScheduler"
+                "GlideWorkflows", "GlideScheduler", "GlideUI"
             ],
             path: "apps/cli/Sources"
         ),

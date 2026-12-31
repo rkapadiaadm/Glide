@@ -51,6 +51,21 @@ public enum GlideThemeTokens {
 
 #if os(macOS) && canImport(SwiftUI)
 import SwiftUI
+import ServiceManagement
+
+public enum GlideAppearanceMode: String, CaseIterable, Sendable {
+    case system = "System"
+    case dark = "Dark"
+    case light = "Light"
+
+    public var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .dark: return .dark
+        case .light: return .light
+        }
+    }
+}
 
 public extension Color {
     static let glideMidnight = Color(red: 0x09 / 255.0, green: 0x0B / 255.0, blue: 0x10 / 255.0)
@@ -69,6 +84,9 @@ public final class GlideAppViewModel: ObservableObject {
     @Published public var voiceState: VoiceAssistantState = .idle
     @Published public var operatingMode: OperatingMode = .act
     @Published public var routingMode: ModelRoutingMode = .localPreferred
+    @Published public var appearanceMode: GlideAppearanceMode = .dark
+    @Published public var voiceConfig: VoiceConfiguration = VoiceConfiguration()
+    @Published public var launchAtLoginEnabled: Bool = false
     @Published public var activeTaskTitle: String = "Ready"
     @Published public var statusMessage: String = "Think it. Say it. Done."
     @Published public var isPaused: Bool = false
@@ -86,8 +104,15 @@ public final class GlideAppViewModel: ObservableObject {
     @Published public var newMemoryText: String = ""
     @Published public var auditEvents: [AuditRecord] = []
     @Published public var workflows: [WorkflowDefinition] = []
+    @Published public var newWorkflowName: String = ""
+    @Published public var newWorkflowActionType: String = "file.create_folder"
+    @Published public var newWorkflowTargetPath: String = "/tmp/glide_workflow_output"
     @Published public var scheduledJobs: [ScheduledJob] = []
+    @Published public var newJobName: String = ""
+    @Published public var newJobTrigger: ScheduleTriggerType = .daily
+    @Published public var selectedJobWorkflowId: String = ""
     @Published public var jobRuns: [JobRunRecord] = []
+    @Published public var installedPlugins: [InstalledPlugin] = []
     @Published public var localServerProbes: [LocalRuntimeProbe] = []
     @Published public var recorderState: RecorderState = .idle
     @Published public var pendingConfirmationAction: GlideAction?
@@ -98,6 +123,7 @@ public final class GlideAppViewModel: ObservableObject {
     @Published public var guidanceOverlays: [GuidanceOverlayItem] = []
     @Published public var isAccessibilityGranted: Bool = false
     @Published public var isScreenRecordingGranted: Bool = false
+    @Published public var activePermissionGrants: [PermissionGrant] = []
 
     private var runtime: GlideRuntime?
     private let voiceIO = MacOSVoiceIO()
@@ -106,6 +132,7 @@ public final class GlideAppViewModel: ObservableObject {
 
     public init() {
         self.hardware = HardwareDetector().detect()
+        self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         Task { await bootstrapRuntime() }
     }
 
@@ -126,6 +153,11 @@ public final class GlideAppViewModel: ObservableObject {
             await rt.authorizeApplication("Finder")
             await rt.authorizeApplication("Safari")
             await rt.authorizeApplication("TextEdit")
+            await rt.scheduler.startBackgroundLoop(intervalSeconds: 30.0)
+            if let savedModeStr = try? await rt.settings.get(String.self, forKey: "operating_mode"),
+               let savedMode = OperatingMode(rawValue: savedModeStr) {
+                self.operatingMode = savedMode
+            }
             await refreshLiveDashboards()
             await refreshPermissionStatuses()
         } catch {
@@ -134,9 +166,25 @@ public final class GlideAppViewModel: ObservableObject {
         }
     }
 
+    public func toggleLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+            statusMessage = launchAtLoginEnabled ? "Glide enabled as Login Item." : "Glide removed from Login Items."
+        } catch {
+            launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+            statusMessage = "Login Item update requires running from Glide.app: \(error.localizedDescription)"
+        }
+    }
+
     public func refreshPermissionStatuses() async {
         if let rt = runtime {
             isAccessibilityGranted = await rt.accessibility.isAccessibilityTrusted()
+            activePermissionGrants = await rt.permissionManager.allGrants().filter(\.isActive)
         }
         isScreenRecordingGranted = screenProvider.hasScreenRecordingPermission()
     }
@@ -150,9 +198,14 @@ public final class GlideAppViewModel: ObservableObject {
             auditEvents = events
         }
         workflows = await rt.workflowEngine.list()
+        if selectedJobWorkflowId.isEmpty, let first = workflows.first {
+            selectedJobWorkflowId = first.id
+        }
         scheduledJobs = await rt.scheduler.listJobs()
         jobRuns = await rt.scheduler.listRuns()
+        installedPlugins = await rt.pluginManager.listPlugins()
         recorderState = await rt.recorder.currentState()
+        activePermissionGrants = await rt.permissionManager.allGrants().filter(\.isActive)
     }
 
     public func submitCommand() {
@@ -184,6 +237,9 @@ public final class GlideAppViewModel: ObservableObject {
                 voiceState = .error
             } else {
                 voiceState = .completed
+                if !voiceConfig.keyboardOnlyMode && !voiceConfig.isMuted {
+                    voiceIO.speak(outcome.summary, rate: voiceConfig.speechRate, locale: voiceConfig.localeIdentifier)
+                }
             }
             statusMessage = "\(outcome.summary) (\(String(format: "%.1f", outcome.latencyMs)) ms)"
             recentSummaries.insert(statusMessage, at: 0)
@@ -232,6 +288,10 @@ public final class GlideAppViewModel: ObservableObject {
     }
 
     public func toggleMicrophone() {
+        guard !voiceConfig.keyboardOnlyMode else {
+            statusMessage = "Keyboard-Only mode is enabled in Voice settings."
+            return
+        }
         isMicrophoneMuted.toggle()
         if isMicrophoneMuted {
             voiceIO.stopListening()
@@ -240,7 +300,7 @@ public final class GlideAppViewModel: ObservableObject {
         } else {
             voiceState = .listening
             do {
-                try voiceIO.startListening { [weak self] text, isFinal, rms in
+                try voiceIO.startListening(locale: voiceConfig.localeIdentifier) { [weak self] text, isFinal, rms in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         self.waveformLevel = min(1.0, max(0.2, CGFloat(rms) * 8.0))
@@ -345,6 +405,98 @@ public final class GlideAppViewModel: ObservableObject {
         }
     }
 
+    public func createStudioWorkflow() {
+        let name = newWorkflowName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let path = newWorkflowTargetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let actionType = newWorkflowActionType
+        newWorkflowName = ""
+        Task {
+            guard let rt = runtime else { return }
+            let step = WorkflowStepDefinition(
+                title: "Execute \(actionType)",
+                actionType: actionType,
+                targetApp: "Finder",
+                targetResourceTemplate: "{{target_path}}",
+                parameterTemplates: ["path": "{{target_path}}", "content": "Created by Glide Workflow Studio", "allow_overwrite": "true"]
+            )
+            let wf = WorkflowDefinition(
+                name: name,
+                description: "Created in Glide Workflow Studio",
+                variables: ["target_path": path],
+                steps: [step],
+                validated: true,
+                createdFrom: "studio"
+            )
+            try? await rt.workflowEngine.save(wf)
+            statusMessage = "Saved workflow '\(name)' to SQLite."
+            await refreshLiveDashboards()
+        }
+    }
+
+    public func runWorkflow(id: String) {
+        Task {
+            guard let rt = runtime else { return }
+            do {
+                let trace = try await rt.workflowEngine.run(workflowId: id, mode: operatingMode)
+                statusMessage = "Workflow completed (\(trace.stepResults.count) steps in \(String(format: "%.1f", trace.durationMs)) ms)."
+                recentSummaries.insert(statusMessage, at: 0)
+                await refreshLiveDashboards()
+            } catch {
+                statusMessage = "Workflow error: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func deleteWorkflow(id: String) {
+        Task {
+            try? await runtime?.workflowEngine.delete(id: id)
+            await refreshLiveDashboards()
+        }
+    }
+
+    public func createScheduledJob() {
+        let name = newJobName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !selectedJobWorkflowId.isEmpty else {
+            statusMessage = "Select a workflow and enter a schedule name."
+            return
+        }
+        newJobName = ""
+        let wfId = selectedJobWorkflowId
+        let trigger = newJobTrigger
+        Task {
+            guard let rt = runtime else { return }
+            let job = ScheduledJob(
+                workflowId: wfId,
+                name: name,
+                triggerType: trigger,
+                triggerConfig: trigger == .interval ? ["interval_seconds": "3600"] : [:],
+                nextRunAt: Date().addingTimeInterval(60)
+            )
+            try? await rt.scheduler.registerJob(job)
+            statusMessage = "Scheduled '\(name)' (\(trigger.rawValue))."
+            await refreshLiveDashboards()
+        }
+    }
+
+    public func runSchedulerTickNow() {
+        Task {
+            guard let rt = runtime else { return }
+            let runs = (try? await rt.scheduler.tick()) ?? []
+            statusMessage = "Scheduler tick completed (\(runs.count) job run(s))."
+            await refreshLiveDashboards()
+        }
+    }
+
+    public func toggleJobPause(job: ScheduledJob) {
+        Task {
+            guard let rt = runtime else { return }
+            if job.isEnabled { await rt.scheduler.pauseJob(id: job.id) }
+            else { await rt.scheduler.resumeJob(id: job.id) }
+            await refreshLiveDashboards()
+        }
+    }
+
     public func startTeachGlide() {
         Task {
             await runtime?.recorder.startRecording()
@@ -383,6 +535,14 @@ public final class GlideAppViewModel: ObservableObject {
         Task {
             await runtime?.authorizeApplication(app)
             statusMessage = "Authorized application: \(app)"
+            await refreshLiveDashboards()
+        }
+    }
+
+    public func revokeGrant(_ grant: PermissionGrant) {
+        Task {
+            await runtime?.revokePermission(scopeType: grant.scopeType, scopeIdentifier: grant.scopeIdentifier, capability: grant.capability)
+            statusMessage = "Revoked permission for \(grant.scopeIdentifier)."
             await refreshLiveDashboards()
         }
     }
@@ -480,7 +640,6 @@ public struct FloatingCommandBarView: View {
                 .help("Expand Dashboard")
             }
 
-            // Interactive High-Risk Confirmation Banner
             if let pending = viewModel.pendingConfirmationAction {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.glideWarning)
@@ -574,7 +733,7 @@ public struct GuidanceOverlayCanvasView: View {
     }
 }
 
-/// Main Dashboard, Workflow Studio, Scheduler, Memory, Models, Activity History, Settings, and Onboarding shell.
+/// Main Dashboard, Workflow Studio, Scheduler, Memory, Models, Plugins, Activity History, Settings, and Onboarding shell.
 public struct GlideMainDashboardView: View {
     @ObservedObject var viewModel: GlideAppViewModel
     @State private var selectedTab: String = "Dashboard"
@@ -591,6 +750,7 @@ public struct GlideMainDashboardView: View {
                 Label("Scheduler", systemImage: "calendar.badge.clock").tag("Scheduler")
                 Label("Memory", systemImage: "brain").tag("Memory")
                 Label("AI Models", systemImage: "cpu").tag("Models")
+                Label("Plugins", systemImage: "puzzlepiece.extension").tag("Plugins")
                 Label("Activity History", systemImage: "clock.arrow.circlepath").tag("Activity")
                 Label("Settings & Permissions", systemImage: "gearshape").tag("Settings")
                 Label("Onboarding", systemImage: "checklist").tag("Onboarding")
@@ -608,6 +768,8 @@ public struct GlideMainDashboardView: View {
                         memoryDashboardSection
                     case "Models":
                         modelDashboardSection
+                    case "Plugins":
+                        pluginsSection
                     case "Activity":
                         activityHistorySection
                     case "Settings":
@@ -620,10 +782,11 @@ public struct GlideMainDashboardView: View {
                 }
                 .padding(24)
             }
-            .background(Color.glideMidnight)
-            .foregroundColor(.glideSoftWhite)
+            .background(viewModel.appearanceMode == .light ? Color(NSColor.windowBackgroundColor) : Color.glideMidnight)
+            .foregroundColor(viewModel.appearanceMode == .light ? .primary : .glideSoftWhite)
         }
-        .frame(minWidth: 960, minHeight: 640)
+        .preferredColorScheme(viewModel.appearanceMode.colorScheme)
+        .frame(minWidth: 980, minHeight: 660)
     }
 
     private var homeDashboardSection: some View {
@@ -638,6 +801,7 @@ public struct GlideMainDashboardView: View {
                 metricCard(title: "Operating Mode", value: viewModel.operatingMode.displayName, accent: .glideElectricBlue)
                 metricCard(title: "AI Routing", value: viewModel.routingMode.rawValue, accent: .glideCyan)
                 metricCard(title: "Memories", value: "\(viewModel.memories.count) stored", accent: .glideSuccess)
+                metricCard(title: "Workflows", value: "\(viewModel.workflows.count) saved", accent: .glideElectricBlue)
                 metricCard(title: "Emergency Stop", value: EmergencyStopController.defaultShortcutDescription, accent: .glideError)
             }
 
@@ -663,13 +827,14 @@ public struct GlideMainDashboardView: View {
     }
 
     private var workflowStudioSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("Workflow Studio & Teach Glide").font(.title.bold())
-            Text("Record semantic demonstrations with Teach Glide (password/protected inputs automatically excluded) and compile them into reusable parameterized workflows.")
+            Text("Build reusable parameterized workflows or record demonstrations with Teach Glide (protected password inputs automatically excluded).")
                 .foregroundColor(.secondary)
+
             HStack {
                 if viewModel.recorderState == .recording {
-                    Button("Stop & Compile Workflow") { viewModel.stopAndCompileTeachGlide() }
+                    Button("Stop & Compile Recording") { viewModel.stopAndCompileTeachGlide() }
                         .buttonStyle(.borderedProminent)
                         .tint(.glideError)
                 } else {
@@ -677,6 +842,29 @@ public struct GlideMainDashboardView: View {
                         .buttonStyle(.borderedProminent)
                 }
             }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Create Parameterized Workflow").font(.headline)
+                HStack {
+                    TextField("Workflow name", text: $viewModel.newWorkflowName).textFieldStyle(.roundedBorder)
+                    Picker("Action", selection: $viewModel.newWorkflowActionType) {
+                        Text("Create Folder").tag("file.create_folder")
+                        Text("Organize Folder by Type").tag("file.organize_by_type")
+                        Text("Write Document").tag("document.write")
+                        Text("Create Reminder").tag("reminders.create")
+                    }
+                    .frame(width: 190)
+                }
+                HStack {
+                    TextField("Default target path / parameter", text: $viewModel.newWorkflowTargetPath).textFieldStyle(.roundedBorder)
+                    Button("Save Workflow") { viewModel.createStudioWorkflow() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(12)
+            .background(Color.glideGraphite)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
             ForEach(viewModel.workflows) { wf in
                 HStack {
                     VStack(alignment: .leading) {
@@ -685,6 +873,10 @@ public struct GlideMainDashboardView: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                     Spacer()
+                    Button("Run") { viewModel.runWorkflow(id: wf.id) }.buttonStyle(.borderedProminent)
+                    Button(role: .destructive) { viewModel.deleteWorkflow(id: wf.id) } label: {
+                        Image(systemName: "trash")
+                    }.buttonStyle(.plain)
                 }
                 .padding(12)
                 .background(Color.glideGraphite)
@@ -694,12 +886,57 @@ public struct GlideMainDashboardView: View {
     }
 
     private var schedulerSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Background Automation & Scheduler").font(.title.bold())
-            Text("Scheduled workflows respect macOS lock/sleep state and never hijack foreground input without permission.")
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Background Automation & Scheduler").font(.title.bold())
+                Spacer()
+                Button("Run Scheduler Tick Now") { viewModel.runSchedulerTickNow() }
+                    .buttonStyle(.bordered)
+            }
+            Text("Scheduled workflows persist in SQLite, respect macOS sleep/lock state without bypassing security, and defer foreground tasks if you are typing.")
                 .foregroundColor(.secondary)
-            Text("Registered Jobs: \(viewModel.scheduledJobs.count) • Recorded Runs: \(viewModel.jobRuns.count)")
-                .font(.subheadline).foregroundColor(.glideCyan)
+
+            HStack {
+                TextField("Job name", text: $viewModel.newJobName).textFieldStyle(.roundedBorder)
+                Picker("Trigger", selection: $viewModel.newJobTrigger) {
+                    ForEach(ScheduleTriggerType.allCases, id: \.self) { t in
+                        Text(t.rawValue).tag(t)
+                    }
+                }
+                .frame(width: 150)
+                Button("Schedule") { viewModel.createScheduledJob() }.buttonStyle(.borderedProminent)
+            }
+
+            ForEach(viewModel.scheduledJobs) { job in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(job.name).font(.headline)
+                        Text("\(job.triggerType.rawValue) • Policy: \(job.missedRunPolicy.rawValue) • \(job.isEnabled ? "Active" : "Paused")")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(job.isEnabled ? "Pause" : "Resume") { viewModel.toggleJobPause(job: job) }
+                        .buttonStyle(.bordered)
+                }
+                .padding(10)
+                .background(Color.glideGraphite)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+
+            if !viewModel.jobRuns.isEmpty {
+                Text("Recent Job Executions").font(.headline)
+                ForEach(viewModel.jobRuns.prefix(10)) { run in
+                    HStack {
+                        Text(run.status.uppercased()).font(.caption.bold()).foregroundColor(run.status == "completed" ? .glideSuccess : .glideWarning)
+                        Text(String(format: "%.1f ms", run.durationMs)).font(.caption.monospacedDigit())
+                        Spacer()
+                        Text(run.createdAt).font(.caption2).foregroundColor(.secondary)
+                    }
+                    .padding(8)
+                    .background(Color.glideGraphite)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
         }
     }
 
@@ -796,6 +1033,33 @@ public struct GlideMainDashboardView: View {
         }
     }
 
+    private var pluginsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Isolated Plugin Ecosystem").font(.title.bold())
+            Text("Third-party plugins declare explicit capabilities and execute in isolated subprocesses with zero access to Keychain secrets.")
+                .foregroundColor(.secondary)
+            if viewModel.installedPlugins.isEmpty {
+                Text("No third-party plugins installed yet. See plugins/examples/word-counter for the SDK template.")
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(viewModel.installedPlugins, id: \.manifest.id) { plugin in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("\(plugin.manifest.name) v\(plugin.manifest.version)").font(.headline)
+                            Text(plugin.manifest.description).font(.caption).foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Text(plugin.isEnabled ? "Enabled" : "Disabled").font(.caption.bold())
+                            .foregroundColor(plugin.isEnabled ? .glideSuccess : .glideWarning)
+                    }
+                    .padding(10)
+                    .background(Color.glideGraphite)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+    }
+
     private var activityHistorySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -820,11 +1084,39 @@ public struct GlideMainDashboardView: View {
 
     private var settingsSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Settings & Least-Privilege Permissions").font(.title.bold())
+            Text("Settings, Voice, Appearance & Permissions").font(.title.bold())
+
             HStack(spacing: 12) {
                 metricCard(title: "Accessibility Permission", value: viewModel.isAccessibilityGranted ? "Granted" : "Not Granted", accent: viewModel.isAccessibilityGranted ? .glideSuccess : .glideWarning)
                 metricCard(title: "Screen Recording", value: viewModel.isScreenRecordingGranted ? "Granted" : "Not Granted", accent: viewModel.isScreenRecordingGranted ? .glideSuccess : .glideWarning)
             }
+
+            HStack(spacing: 16) {
+                Picker("Appearance", selection: $viewModel.appearanceMode) {
+                    ForEach(GlideAppearanceMode.allCases, id: \.self) { m in Text(m.rawValue).tag(m) }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 280)
+
+                Toggle("Launch Glide at Login", isOn: Binding(
+                    get: { viewModel.launchAtLoginEnabled },
+                    set: { viewModel.toggleLaunchAtLogin($0) }
+                ))
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Voice Controls").font(.headline)
+                Toggle("Keyboard-Only Mode (Disable Microphone & Spoken Responses)", isOn: $viewModel.voiceConfig.keyboardOnlyMode)
+                Toggle("Wake Word ('Hey Glide')", isOn: $viewModel.voiceConfig.wakeWordEnabled)
+                HStack {
+                    Text("Speech Speed")
+                    Slider(value: $viewModel.voiceConfig.speechRate, in: 0.25...0.75)
+                }
+            }
+            .padding(12)
+            .background(Color.glideGraphite)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+
             HStack {
                 TextField("Authorize folder path (e.g. ~/Projects)", text: $viewModel.authorizedFolderInput)
                     .textFieldStyle(.roundedBorder)
@@ -835,6 +1127,22 @@ public struct GlideMainDashboardView: View {
                     .textFieldStyle(.roundedBorder)
                 Button("Authorize App") { viewModel.authorizeCustomApp() }
             }
+
+            if !viewModel.activePermissionGrants.isEmpty {
+                Text("Active Persisted Grants (\(viewModel.activePermissionGrants.count))").font(.headline)
+                ForEach(viewModel.activePermissionGrants, id: \.id) { grant in
+                    HStack {
+                        Text("[\(grant.scopeType.rawValue)] \(grant.scopeIdentifier)").font(.caption)
+                        Spacer()
+                        Button("Revoke") { viewModel.revokeGrant(grant) }
+                            .buttonStyle(.bordered)
+                    }
+                    .padding(8)
+                    .background(Color.glideGraphite)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 180))], spacing: 10) {
                 ForEach(GlideThemeTokens.settingsSections, id: \.self) { section in
                     Text(section)

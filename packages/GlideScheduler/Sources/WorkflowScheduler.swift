@@ -119,6 +119,67 @@ public actor WorkflowScheduler {
         }
     }
 
+    private var backgroundLoopTask: Task<Void, Never>?
+
+    public func loadFromDatabase() async throws {
+        let rows = try await database.query("SELECT * FROM scheduled_jobs;")
+        let decoder = JSONDecoder()
+        for row in rows {
+            guard let id = row["id"]?.stringValue,
+                  let wfId = row["workflow_id"]?.stringValue,
+                  let name = row["name"]?.stringValue,
+                  let trigStr = row["trigger_type"]?.stringValue,
+                  let trigType = ScheduleTriggerType(rawValue: trigStr) else { continue }
+            let cfgStr = row["trigger_config_json"]?.stringValue ?? "{}"
+            let cfg = (try? decoder.decode([String: String].self, from: Data(cfgStr.utf8))) ?? [:]
+            let policyStr = row["missed_run_policy"]?.stringValue ?? "run_on_wake"
+            let policy = MissedRunPolicy(rawValue: policyStr) ?? .runOnWake
+            let nextRun = row["next_run_at"]?.stringValue.flatMap { GlideClock.parseISO8601($0) }
+            let lastRun = row["last_run_at"]?.stringValue.flatMap { GlideClock.parseISO8601($0) }
+            let job = ScheduledJob(
+                id: id,
+                workflowId: wfId,
+                name: name,
+                triggerType: trigType,
+                triggerConfig: cfg,
+                requiresForeground: row["requires_foreground"]?.boolValue ?? false,
+                missedRunPolicy: policy,
+                maxRetries: Int(row["max_retries"]?.intValue ?? 2),
+                isEnabled: row["is_enabled"]?.boolValue ?? true,
+                nextRunAt: nextRun,
+                lastRunAt: lastRun
+            )
+            jobs[id] = job
+            if (trigType == .fileCreated || trigType == .folderChanged), let watchDir = cfg["watch_folder"] {
+                let existing = (try? FileManager.default.contentsOfDirectory(atPath: watchDir)) ?? []
+                knownFolderFiles[id] = Set(existing)
+            }
+        }
+    }
+
+    public func deleteJob(id: String) async throws {
+        jobs.removeValue(forKey: id)
+        knownFolderFiles.removeValue(forKey: id)
+        try await database.execute("DELETE FROM scheduled_jobs WHERE id = ?;", parameters: [.text(id)])
+    }
+
+    public func startBackgroundLoop(intervalSeconds: Double = 30.0) {
+        stopBackgroundLoop()
+        let nanos = UInt64(max(1.0, intervalSeconds) * 1_000_000_000)
+        backgroundLoopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: nanos)
+                guard !Task.isCancelled, let self else { break }
+                _ = try? await self.tick()
+            }
+        }
+    }
+
+    public func stopBackgroundLoop() {
+        backgroundLoopTask?.cancel()
+        backgroundLoopTask = nil
+    }
+
     public func pauseJob(id: String) {
         jobs[id]?.isEnabled = false
     }

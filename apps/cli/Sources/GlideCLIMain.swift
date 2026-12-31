@@ -13,6 +13,7 @@ import GlidePlanner
 import GlideExecutor
 import GlideWorkflows
 import GlideScheduler
+import GlideUI
 
 @main
 struct GlideCLI {
@@ -31,6 +32,8 @@ struct GlideCLI {
             case "run":
                 let rest = Array(args.dropFirst())
                 try await runCommand(rest)
+            case "serve":
+                try await runServeDaemon(Array(args.dropFirst()))
             case "benchmark":
                 try await runBenchmarks(Array(args.dropFirst()))
             default:
@@ -44,7 +47,7 @@ struct GlideCLI {
 
     static func printHelp() {
         print("""
-        Glide — Real-Time Autonomous Desktop Intelligence Platform
+        Glide v1.0.0-rc1 — Real-Time Autonomous Desktop Intelligence Platform
         Tagline: Think it. Say it. Done.
 
         Usage:
@@ -52,8 +55,51 @@ struct GlideCLI {
           glide doctor                                   Verify SQLite schema migrations & integrity
           glide capabilities                             Print verified connector capability matrix
           glide run "<command>" [--allow-folder <path>]  Execute a command through the full security & execution pipeline
+          glide serve [--token <tok>] [--allow-folder p] Start authenticated versioned JSON-RPC stdio IPC daemon
           glide benchmark [--output <repo_root>]         Execute the 30-scenario reproducible benchmark suite
         """)
+    }
+
+    static func runServeDaemon(_ args: [String]) async throws {
+        var allowedFolders: [String] = []
+        var token = GlideIPCRouter.generateSessionToken()
+        var dbPath = (FileManager.default.homeDirectoryForCurrentUser.path as NSString).appendingPathComponent(".glide/glide.sqlite")
+        var i = 0
+        while i < args.count {
+            if args[i] == "--allow-folder", i + 1 < args.count {
+                allowedFolders.append(args[i + 1]); i += 2
+            } else if args[i] == "--token", i + 1 < args.count {
+                token = args[i + 1]; i += 2
+            } else if args[i] == "--db", i + 1 < args.count {
+                dbPath = args[i + 1]; i += 2
+            } else {
+                i += 1
+            }
+        }
+
+        let repoRoot = FileManager.default.currentDirectoryPath
+        let runtime = try await GlideRuntime(
+            databasePath: dbPath,
+            browserBridgePath: "\(repoRoot)/services/browser/browser_bridge.mjs",
+            repoRoot: repoRoot,
+            useNativeEventKit: false
+        )
+        for f in allowedFolders { await runtime.authorizeFolder(f) }
+        let router = await runtime.makeAuthenticatedIPCRouter(sessionToken: token)
+
+        // Emit ready banner to stderr so stdout remains pure newline-delimited JSON-RPC
+        FileHandle.standardError.write(Data("GLIDE_IPC_READY protocol=\(GlideIPCRouter.supportedProtocolVersion)\n".utf8))
+        while let line = readLine(strippingNewline: true) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed == "QUIT" { break }
+            let respData = await router.handleJSON(Data(trimmed.utf8))
+            if var respStr = String(data: respData, encoding: .utf8) {
+                respStr.append("\n")
+                FileHandle.standardOutput.write(Data(respStr.utf8))
+            }
+        }
+        await runtime.shutdown()
     }
 
     static func runHardware() throws {

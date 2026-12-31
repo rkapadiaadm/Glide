@@ -421,23 +421,117 @@ public actor TaskPlanner {
             )
         }
 
-        // Priority 3: Route through AI Model Router if configured
+        // Priority 3: Route through AI Model Router for structured JSON multi-step tool planning
         if let router = modelRouter {
-            _ = try await router.route(InferenceRequest(
-                messages: [InferenceMessage(role: "user", content: objective)],
+            let safeObjective = String(objective.prefix(16_000))
+            let systemPrompt = """
+            You are Glide's Task Planner. Convert the user's request into a JSON object:
+            {"steps":[{"id":"s1","title":"...","action_type":"file.create_folder|document.write|spreadsheet.write|reminders.create|calendar.create_event|local.calculate|browser.open_url","target_app":"Finder","target_resource":"...","parameters":{},"depends_on":[]}]}
+            Never emit raw shell commands. Return valid JSON only.
+            """
+            let req = InferenceRequest(
+                messages: [
+                    InferenceMessage(role: "system", content: systemPrompt),
+                    InferenceMessage(role: "user", content: safeObjective),
+                ],
                 requiredTier: .tier2LocalReasoning,
                 operatingMode: mode
-            ))
+            )
+            // Always validate routing policy (e.g. Local-Only / Private mode)
+            _ = try await router.route(req)
+            // If a local or authorized cloud provider is actively registered, invoke and parse typed DAG steps
+            if let llmResp = try? await router.infer(req),
+               let parsedTask = Self.parseStructuredLLMPlan(
+                   rawText: llmResp.content,
+                   objective: safeObjective,
+                   mode: mode,
+                   trust: trust,
+                   riskClassifier: riskClassifier
+               ) {
+                return parsedTask
+            }
         }
 
         // Default safe informational step in ASK mode or unrecognized complex request
         return GlideTask(
-            objective: objective,
+            objective: String(objective.prefix(16_000)),
             state: .planning,
             operatingMode: mode,
             steps: [],
             riskLevel: .low
         )
+    }
+
+    private struct LLMPlanStepDTO: Decodable {
+        let id: String?
+        let title: String
+        let action_type: String
+        let target_app: String?
+        let target_resource: String?
+        let parameters: [String: String]?
+        let depends_on: [String]?
+    }
+
+    private struct LLMPlanEnvelopeDTO: Decodable {
+        let steps: [LLMPlanStepDTO]
+    }
+
+    public static func parseStructuredLLMPlan(
+        rawText: String,
+        objective: String,
+        mode: OperatingMode,
+        trust: ContentTrust,
+        riskClassifier: ActionRiskClassifier = ActionRiskClassifier()
+    ) -> GlideTask? {
+        // Strip optional ```json ... ``` fences
+        var candidate = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let firstBrace = candidate.firstIndex(of: "{"), let lastBrace = candidate.lastIndex(of: "}") {
+            candidate = String(candidate[firstBrace...lastBrace])
+        }
+        guard let data = candidate.data(using: .utf8),
+              let envelope = try? JSONDecoder().decode(LLMPlanEnvelopeDTO.self, from: data),
+              !envelope.steps.isEmpty else {
+            return nil
+        }
+
+        var steps: [TaskStep] = []
+        var maxRisk: RiskLevel = .low
+        var reqPerms: [String] = []
+        for (idx, dto) in envelope.steps.prefix(25).enumerated() {
+            let action = GlideAction(
+                type: dto.action_type,
+                targetApp: dto.target_app,
+                targetResource: dto.target_resource,
+                parameters: dto.parameters ?? [:],
+                preferredPathways: [.nativeAPI, .deterministicLocal, .browserDOM, .semanticAccessibility],
+                trust: trust
+            )
+            let risk = riskClassifier.classify(action)
+            if risk > maxRisk { maxRisk = risk }
+            if let res = dto.target_resource, !res.isEmpty { reqPerms.append(res) }
+            steps.append(TaskStep(
+                id: dto.id ?? "llm_step_\(idx)",
+                sequenceIndex: idx,
+                title: dto.title,
+                action: action,
+                dependsOn: dto.depends_on ?? [],
+                expectedOutcome: "Verified \(dto.action_type)",
+                verificationCondition: "verified == true",
+                riskLevel: risk
+            ))
+        }
+
+        let task = GlideTask(
+            objective: objective,
+            state: .planning,
+            operatingMode: mode,
+            requiredPermissions: Array(Set(reqPerms)).sorted(),
+            steps: steps,
+            riskLevel: maxRisk
+        )
+        // Reject cyclic DAG plans proposed by LLM
+        guard (try? task.executionLayers()) != nil else { return nil }
+        return task
     }
 
     private func extractPathToken(from text: String) -> String? {

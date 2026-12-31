@@ -870,6 +870,285 @@ final class GlideComprehensiveTests: XCTestCase {
         XCTAssertTrue(resp.ok)
         XCTAssertEqual(resp.result["pong"], "glide")
     }
+
+    // MARK: - 18. Cross-Restart Persistence & Crash Recovery
+
+    func testPersistenceAndCrashRecoveryAcrossRestart() async throws {
+        let dbPath = "\(tempRoot!)/restart_recovery.sqlite"
+        let bridge = "\(repoRootPath())/services/browser/browser_bridge.mjs"
+        let targetDir = "\(tempRoot!)/authorized_workspace"
+        try FileManager.default.createDirectory(atPath: targetDir, withIntermediateDirectories: true)
+
+        var savedTaskId = ""
+        var savedWorkflowId = ""
+        var savedJobId = ""
+
+        // Session 1: authorize folder, save workflow, schedule job, checkpoint task, then exit
+        do {
+            let rt1 = try await GlideRuntime(databasePath: dbPath, browserBridgePath: bridge, repoRoot: repoRootPath(), useNativeEventKit: false)
+            await rt1.authorizeFolder(targetDir)
+            await rt1.authorizeApplication("Autodesk Fusion")
+
+            let wf = WorkflowDefinition(
+                name: "Persisted Report Flow",
+                variables: ["out": "\(targetDir)/persisted.txt"],
+                steps: [WorkflowStepDefinition(title: "Write file", actionType: "document.write", targetResourceTemplate: "{{out}}", parameterTemplates: ["path": "{{out}}", "content": "Survived restart!", "allow_overwrite": "true"])],
+                validated: true
+            )
+            savedWorkflowId = wf.id
+            try await rt1.workflowEngine.save(wf)
+
+            let job = ScheduledJob(workflowId: wf.id, name: "Weekly Persisted Job", triggerType: .weekly, nextRunAt: Date().addingTimeInterval(3600))
+            savedJobId = job.id
+            try await rt1.scheduler.registerJob(job)
+
+            let task = GlideTask(objective: "Mid-flight crash recovery test", state: .running, currentStepIndex: 1)
+            savedTaskId = task.id
+            try await rt1.checkpointStore.saveCheckpoint(task: task)
+            await rt1.shutdown()
+        }
+
+        // Session 2: boot completely fresh GlideRuntime on same SQLite DB
+        let rt2 = try await GlideRuntime(databasePath: dbPath, browserBridgePath: bridge, repoRoot: repoRootPath(), useNativeEventKit: false)
+        let folderStillAuthorized = await rt2.permissionManager.isFolderAuthorized(targetDir)
+        let appStillAuthorized = await rt2.permissionManager.isApplicationAuthorized("Autodesk Fusion")
+        XCTAssertTrue(folderStillAuthorized, "Folder grant must persist across restart")
+        XCTAssertTrue(appStillAuthorized, "App grant must persist across restart")
+
+        let reloadedWF = await rt2.workflowEngine.get(id: savedWorkflowId)
+        XCTAssertEqual(reloadedWF?.name, "Persisted Report Flow")
+
+        let reloadedJobs = await rt2.scheduler.listJobs()
+        XCTAssertTrue(reloadedJobs.contains { $0.id == savedJobId })
+
+        let reloadedTask = try await rt2.checkpointStore.loadLatestCheckpoint(taskId: savedTaskId)
+        XCTAssertEqual(reloadedTask?.currentStepIndex, 1)
+
+        // Execute reloaded workflow directly using hydrated permissions
+        let trace = try await rt2.workflowEngine.run(workflowId: savedWorkflowId)
+        XCTAssertTrue(trace.succeeded)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(targetDir)/persisted.txt"))
+        await rt2.shutdown()
+    }
+
+    // MARK: - 19. Real Structured LLM JSON Tool-Calling Planning & Security Rejection
+
+    func testStructuredLLMJSONPlanningAndShellRejection() async throws {
+        let workspace = "\(tempRoot!)/llm_planned_ws"
+        let docPath = "\(workspace)/brief.md"
+
+        let planJSON = """
+        ```json
+        {
+          "steps": [
+            {
+              "id": "s1",
+              "title": "Create engineering folder",
+              "action_type": "file.create_folder",
+              "target_app": "Finder",
+              "target_resource": "\(workspace)",
+              "parameters": {"path": "\(workspace)"},
+              "depends_on": []
+            },
+            {
+              "id": "s2",
+              "title": "Write design brief",
+              "action_type": "document.write",
+              "target_app": "TextEdit",
+              "target_resource": "\(docPath)",
+              "parameters": {"path": "\(docPath)", "content": "# Glide LLM Planned Brief\\nVerified DAG execution."},
+              "depends_on": ["s1"]
+            }
+          ]
+        }
+        ```
+        """
+
+        let serverScript = """
+        import http.server, json
+        PLAN = \(String(data: try JSONEncoder().encode(planJSON), encoding: .utf8)!)
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', 0))
+                _ = self.rfile.read(length)
+                resp = {"choices": [{"message": {"content": PLAN}}]}
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode())
+        srv = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        print(srv.server_address[1], flush=True)
+        srv.handle_request()
+        """
+        let scriptPath = "\(tempRoot!)/mock_planner_llm.py"
+        try serverScript.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+
+        let pyBins = ["/opt/pyenv/shims/python3", "/usr/bin/python3", "/opt/homebrew/bin/python3"]
+        guard let pyBin = pyBins.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: pyBin)
+        proc.arguments = [scriptPath]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        try proc.run()
+        defer { if proc.isRunning { proc.terminate() } }
+
+        var portData = Data()
+        while true {
+            let chunk = outPipe.fileHandleForReading.availableData
+            if chunk.isEmpty { break }
+            portData.append(chunk)
+            if portData.contains(0x0A) { break }
+        }
+        let portStr = String(data: portData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let port = Int(portStr), let baseURL = URL(string: "http://127.0.0.1:\(port)/v1") else {
+            XCTFail("Failed to start mock planner HTTP server"); return
+        }
+
+        let rt = try await GlideRuntime(
+            databasePath: "\(tempRoot!)/llm_plan.sqlite",
+            browserBridgePath: "\(repoRootPath())/services/browser/browser_bridge.mjs",
+            repoRoot: repoRootPath(),
+            useNativeEventKit: false
+        )
+        await rt.authorizeFolder(tempRoot)
+        await rt.modelRouter.registerProvider(OpenAICompatibleProvider(providerId: "local_planner", isLocal: true, baseURL: baseURL))
+
+        let outcome = await rt.handleUserCommand("Set up my engineering workspace with a design brief")
+        XCTAssertEqual(outcome.status, "completed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: docPath))
+
+        // Verify that even if an LLM proposes shell.raw in JSON, SecurityPolicyEngine blocks it before execution
+        let maliciousJSON = #"{"steps":[{"id":"bad","title":"Run shell","action_type":"shell.raw","parameters":{"cmd":"rm -rf /"}}]}"#
+        if let badTask = TaskPlanner.parseStructuredLLMPlan(rawText: maliciousJSON, objective: "Malicious", mode: .act, trust: .userDirect) {
+            do {
+                _ = try await rt.executor.executeTask(badTask)
+                XCTFail("SecurityPolicyEngine must block LLM-proposed shell.raw")
+            } catch GlideError.policyViolation {}
+        }
+        await rt.shutdown()
+    }
+
+    // MARK: - 20. Full Section 25 Edge Cases & Authenticated Runtime IPC
+
+    func testSection25EdgeCasesMatrix() async throws {
+        let db = try SQLiteDatabase(path: "\(tempRoot!)/edge.sqlite")
+        try await GlideDatabaseMigrations.bootstrap(database: db)
+        let perm = PermissionManager()
+        await perm.authorizeFolder(tempRoot)
+        await perm.authorizeApplication("Safari")
+        let estop = EmergencyStopController()
+        let policy = SecurityPolicyEngine(permissionManager: perm, emergencyStop: estop)
+        let ax = InMemoryAccessibilityProvider()
+        let cache = ValidatedElementCache()
+        let perception = ScreenPerceptionEngine(accessibility: ax, cache: cache)
+        let executor = ExecutionEngine(
+            policyEngine: policy, emergencyStop: estop,
+            connectors: ConnectorRegistry(defaultConnectors: [FinderFileConnector(), TextEditDocumentConnector(), NativeAppControlConnector()]),
+            accessibility: ax, axCache: cache, perception: perception,
+            plugins: PluginManager(permissionManager: perm), journal: OperationJournal(database: db),
+            audit: AuditRepository(database: db), recovery: ErrorRecoveryEngine(),
+            checkpointStore: TaskCheckpointStore(database: db)
+        )
+
+        // Edge Case 1: File already exists without overwrite authorization -> must NOT overwrite
+        let existingPath = "\(tempRoot!)/protected.txt"
+        try "ORIGINAL_CONTENT".write(toFile: existingPath, atomically: true, encoding: .utf8)
+        do {
+            _ = try await executor.executeAction(GlideAction(type: "document.write", targetResource: existingPath, parameters: ["path": existingPath, "content": "OVERWRITTEN"]), mode: .act)
+            XCTFail("Must prevent overwriting existing file without allow_overwrite")
+        } catch GlideError.resourceAlreadyExists {}
+        XCTAssertEqual(try String(contentsOfFile: existingPath, encoding: .utf8), "ORIGINAL_CONTENT")
+
+        // Edge Case 2: Accessibility permission denied
+        await ax.setTrusted(false)
+        do {
+            _ = try await ax.captureTree(application: "Safari")
+            XCTFail("Must throw permissionDenied when Accessibility is untrusted")
+        } catch GlideError.permissionDenied {}
+        await ax.setTrusted(true)
+
+        // Edge Case 3: Target window disappears -> cache invalidated / fails safely
+        await ax.registerTree(application: "Safari", nodes: [])
+        await cache.invalidate(application: "Safari")
+        do {
+            _ = try await executor.executeAction(GlideAction(type: "accessibility.click", targetApp: "Safari", parameters: ["window": "ClosedWindow", "role": "AXButton", "label": "Checkout"], preferredPathways: [.semanticAccessibility]), mode: .act)
+            XCTFail("Must fail safely when target window/element disappears")
+        } catch GlideError.executionFailed {}
+
+        // Edge Case 4: Multi-display + Retina scaling + Light/Dark appearance metadata
+        let external4K = DisplayMetadata(displayId: 2, width: 3840, height: 2160, scaleFactor: 2.0, appearance: "light")
+        let screen = ScreenState(application: "Safari", window: "Dashboard", display: external4K, elements: [
+            ScreenElement(id: "btn1", role: "button", label: "Export", enabled: true, confidence: 0.99)
+        ])
+        let json = try screen.toJSON()
+        XCTAssertTrue(json.contains("3840"))
+        XCTAssertTrue(json.contains("light"))
+
+        // Edge Case 5: Extremely long user request (100,000 chars) bounded safely
+        let hugeRequest = String(repeating: "summarize quarterly figures ", count: 4000)
+        let planner = TaskPlanner()
+        let boundedTask = try await planner.plan(objective: hugeRequest, mode: .ask)
+        XCTAssertLessThanOrEqual(boundedTask.objective.count, 16_000)
+
+        // Edge Case 6: Untrusted prompt injection embedded inside external document content
+        do {
+            _ = try await policy.evaluate(
+                GlideAction(type: "file.delete", targetResource: existingPath, trust: .untrustedExternal),
+                mode: .act
+            )
+            XCTFail("Untrusted external content must be blocked from destructive actions")
+        } catch GlideError.untrustedContentBlocked {}
+
+        // Edge Case 7: Keyboard-only mode with zero microphone retention
+        let voiceCfg = VoiceConfiguration(keyboardOnlyMode: true)
+        XCTAssertTrue(voiceCfg.keyboardOnlyMode)
+        XCTAssertFalse(voiceCfg.retainRawRecordings)
+
+        // Edge Case 8: Local model unavailable returns clean GlideError.modelUnavailable
+        let router = ModelRouter(hardware: HardwareDetector().detect(), routingMode: .localOnly)
+        do {
+            _ = try await router.infer(InferenceRequest(messages: [InferenceMessage(role: "user", content: "hi")]))
+            XCTFail("Expected modelUnavailable when no provider registered")
+        } catch GlideError.modelUnavailable {}
+    }
+
+    func testGlideRuntimeAuthenticatedIPCEndToEnd() async throws {
+        let rt = try await GlideRuntime(
+            databasePath: "\(tempRoot!)/ipc_rt.sqlite",
+            browserBridgePath: "\(repoRootPath())/services/browser/browser_bridge.mjs",
+            repoRoot: repoRootPath(),
+            useNativeEventKit: false
+        )
+        let token = "test-runtime-ipc-token-001"
+        let ipc = await rt.makeAuthenticatedIPCRouter(sessionToken: token)
+
+        let pingResp = await ipc.dispatch(GlideIPCRequest(authToken: token, method: "ping"))
+        XCTAssertTrue(pingResp.ok)
+        XCTAssertEqual(pingResp.result["version"], "1.0.0-rc1")
+
+        let hwResp = await ipc.dispatch(GlideIPCRequest(authToken: token, method: "hardware"))
+        XCTAssertTrue(hwResp.ok)
+        XCTAssertNotNil(hwResp.result["memory_tier"])
+
+        let calcResp = await ipc.dispatch(GlideIPCRequest(authToken: token, method: "command", params: ["text": "Calculate 42 * 10"]))
+        XCTAssertTrue(calcResp.ok)
+        XCTAssertTrue(calcResp.result["summary"]?.contains("420.0") == true)
+
+        let memSet = await ipc.dispatch(GlideIPCRequest(authToken: token, method: "command", params: ["text": "Remember that my primary target is MacBook Air M4"]))
+        XCTAssertTrue(memSet.ok)
+        let memFind = await ipc.dispatch(GlideIPCRequest(authToken: token, method: "memory.search", params: ["query": "MacBook Air M4"]))
+        XCTAssertTrue(memFind.ok)
+        XCTAssertTrue(memFind.result["results"]?.contains("MacBook Air M4") == true)
+
+        let stopResp = await ipc.dispatch(GlideIPCRequest(authToken: token, method: "emergency_stop"))
+        XCTAssertTrue(stopResp.ok)
+        XCTAssertTrue(rt.emergencyStop.isStopped)
+
+        await rt.shutdown()
+    }
 }
 
 private actor LockedOrderTracker {

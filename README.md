@@ -41,20 +41,23 @@ Glide/
 │   ├── GlideWorkflows/           # Typed DAG WorkflowEngine & Teach Glide Recorder/Compiler
 │   ├── GlideScheduler/           # Time/interval/file-watch scheduler with sleep/lock & foreground policies
 │   └── GlideUI/                  # Brand design tokens & native macOS SwiftUI views (all dashboards & 11-step onboarding)
-├── services/browser/             # Isolated Playwright DOM automation bridge
+├── services/
+│   ├── browser/                  # Persistent warm Playwright DOM automation worker (12x-19x speedup)
+│   └── inference/                # Hardware-adaptive Apple Silicon local AI setup helper
+├── native/glide-accel/           # Benchmarked Rust SIMD-friendly tile hash (0.18ms) & vector search (2.6ms) kernel
 ├── plugins/examples/word-counter/# Verified example isolated subprocess plugin
-├── database/migrations/          # Versioned SQLite 25-table schema (`001_initial_schema.sql`)
+├── database/migrations/          # Versioned SQLite 25-table schema + v2 retention/index migrations
 ├── models/manifests/             # Hardware-adaptive local AI model catalog (`models.json`)
-├── benchmarks/                   # Reproducible benchmark results (JSON) and reports (Markdown)
+├── benchmarks/                   # Reproducible 30-scenario & Rust kernel benchmark results/reports
 ├── scripts/                      # Automated setup, macOS `.app`/`.dmg` build/signing, and test scripts
-├── docs/                         # Architecture, ADRs, Installation, User Guide, Plugin SDK
+├── docs/                         # Architecture, ADRs, Connector Matrix, Install, User Guide, Morning Checklist
 ├── DEVELOPMENT_STATUS.md         # Living verification matrix & continuity tracker
 └── tasks.json                    # Machine-readable task tracker
 ```
 
 ---
 
-## Quick Start
+## Quick Start (`v1.0.0-rc1`)
 
 ```bash
 ./scripts/setup/setup.sh
@@ -62,9 +65,10 @@ Glide/
 swift run glide benchmark
 ```
 
-Build native macOS `Glide.app` and `Glide.dmg` on an Apple Silicon Mac:
+Build native macOS `Glide.app` and `Glide-1.0.0-rc1-arm64.dmg` on an Apple Silicon Mac:
 ```bash
 ./scripts/build/build_macos_app.sh
+open dist/Glide.app
 ```
 
-See [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for the verified status of every subsystem, [benchmarks/reports/LATEST_BENCHMARK_REPORT.md](benchmarks/reports/LATEST_BENCHMARK_REPORT.md) for real measured latency results, and [docs/installation/INSTALLATION.md](docs/installation/INSTALLATION.md) for installation and troubleshooting.
+See [docs/user-guide/MORNING_TEST_CHECKLIST.md](docs/user-guide/MORNING_TEST_CHECKLIST.md) for a 5-minute MacBook Air M4 test walkthrough, [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md) for the verified status of every subsystem, [benchmarks/reports/LATEST_BENCHMARK_REPORT.md](benchmarks/reports/LATEST_BENCHMARK_REPORT.md) for real measured latency results, and [docs/api/CONNECTOR_CAPABILITY_MATRIX.md](docs/api/CONNECTOR_CAPABILITY_MATRIX.md) for connector capabilities.
