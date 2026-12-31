@@ -36,7 +36,7 @@ Every module and capability is classified strictly according to actual verificat
 ## 2. Automated Test Results
 
 Executed across **both** Apple Silicon macOS 15 (`macos-15-arm64` CI) and Ubuntu 24.04.5 LTS (`x86_64`):
-- **Swift Automated Tests:** **22 / 22 passed, 0 failures**
+- **Swift Automated Tests:** **24 / 24 passed, 0 failures** (including `LocalModelManager` confirmation/disk/digest verification, `WhisperCPPTranscriber` RIFF/WAV encoder, `GlideIPCRouter` versioned constant-time token IPC, `GlideRuntime` E2E, SQLite corruption recovery, live loopback OpenAI HTTP inference, warm Playwright worker)
 - **Rust Release Kernel Tests (`native/glide-accel`):** **3 / 3 passed, 0 failures (`0.01s`)**
 - **Database Integrity (`glide doctor`):** `PRAGMA integrity_check: OK` (32 tables including FTS5 internals, migrations v1 + v2 applied)
 

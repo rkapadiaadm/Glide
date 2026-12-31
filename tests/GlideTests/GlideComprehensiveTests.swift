@@ -790,6 +790,86 @@ final class GlideComprehensiveTests: XCTestCase {
         XCTAssertTrue(response.isLocal)
         XCTAssertTrue(response.content.contains("Bearer glide-local-test-token"))
     }
+
+    // MARK: - 17. Local Model Manager, Whisper WAV Encoder & Authenticated Local IPC
+
+    func testLocalModelManagerConfirmationDiskAndIntegrity() async throws {
+        let modelDir = "\(tempRoot!)/models"
+        let mgr = LocalModelManager(modelsDirectory: modelDir)
+        let fakeWeightFile = URL(fileURLWithPath: "\(tempRoot!)/sample_weights.bin")
+        let payload = Data("GLIDE_MODEL_WEIGHTS_SAMPLE_V1".utf8)
+        try payload.write(to: fakeWeightFile)
+
+        // 1. Large model download requires explicit confirmation
+        do {
+            _ = try await mgr.installModel(
+                modelId: "gemma-4-e2b-it-4bit-mlx",
+                sourceURL: fakeWeightFile,
+                userConfirmedLargeDownload: false
+            )
+            XCTFail("Expected confirmationRequired for large model download")
+        } catch GlideError.confirmationRequired {}
+
+        // 2. Insufficient disk space must be rejected before writing
+        do {
+            _ = try await mgr.installModel(
+                modelId: "gemma-4-e2b-it-4bit-mlx",
+                sourceURL: fakeWeightFile,
+                userConfirmedLargeDownload: true,
+                availableStorageBytes: 1024
+            )
+            XCTFail("Expected insufficient storage rejection")
+        } catch GlideError.policyViolation {}
+
+        // 3. Valid confirmed install + digest verification + list + remove
+        let expectedDigest = LocalModelManager.fnv256Hex(payload)
+        let info = try await mgr.installModel(
+            modelId: "gemma-4-e2b-it-4bit-mlx",
+            sourceURL: fakeWeightFile,
+            userConfirmedLargeDownload: true,
+            expectedSHA256: expectedDigest,
+            availableStorageBytes: 50 * 1_073_741_824
+        )
+        XCTAssertEqual(info.sha256Hex, expectedDigest)
+        let installed = await mgr.listInstalled()
+        XCTAssertEqual(installed.count, 1)
+
+        try await mgr.removeModel(modelId: "gemma-4-e2b-it-4bit-mlx")
+        let afterRemove = await mgr.listInstalled()
+        XCTAssertTrue(afterRemove.isEmpty)
+    }
+
+    func testWhisperWAVEncodingAndAuthenticatedLocalIPCRouter() async throws {
+        // Verify RIFF/WAVE 16kHz mono PCM header formatting
+        let samples: [Int16] = [0, 1000, -1000, 500]
+        let wav = WhisperCPPTranscriber.encodeWAV16kMono(samples: samples)
+        XCTAssertEqual(String(data: wav.prefix(4), encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wav.subdata(in: 8..<12), encoding: .ascii), "WAVE")
+        XCTAssertEqual(wav.count, 44 + samples.count * 2)
+
+        // Verify versioned, token-authenticated local IPC
+        let ipc = GlideIPCRouter(sessionToken: "secret-session-token-256")
+        await ipc.register(method: "ping") { params in
+            ["pong": params["msg"] ?? "ok"]
+        }
+
+        // Wrong token rejected
+        let unauth = await ipc.dispatch(GlideIPCRequest(authToken: "wrong-token", method: "ping"))
+        XCTAssertFalse(unauth.ok)
+        XCTAssertEqual(unauth.errorCode, "unauthorized")
+
+        // Wrong protocol version rejected
+        let badVer = await ipc.dispatch(GlideIPCRequest(protocolVersion: "9.9.9", authToken: "secret-session-token-256", method: "ping"))
+        XCTAssertFalse(badVer.ok)
+        XCTAssertEqual(badVer.errorCode, "unsupported_protocol_version")
+
+        // Valid authenticated JSON round-trip succeeds
+        let reqData = try JSONEncoder().encode(GlideIPCRequest(authToken: "secret-session-token-256", method: "ping", params: ["msg": "glide"]))
+        let respData = await ipc.handleJSON(reqData)
+        let resp = try JSONDecoder().decode(GlideIPCResponse.self, from: respData)
+        XCTAssertTrue(resp.ok)
+        XCTAssertEqual(resp.result["pong"], "glide")
+    }
 }
 
 private actor LockedOrderTracker {

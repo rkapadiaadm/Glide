@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [ main ]
 
+concurrency:
+  group: glide-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos-apple-silicon:
     name: macOS 15 Apple Silicon (Build, Test, Glide.app & DMG)
