@@ -51,6 +51,7 @@ public enum GlideThemeTokens {
 
 #if os(macOS) && canImport(SwiftUI)
 import AppKit
+import Combine
 import SwiftUI
 import ServiceManagement
 
@@ -81,6 +82,7 @@ public extension Color {
 
 @MainActor
 public final class GlideAppViewModel: ObservableObject {
+    @Published public var selectedTab: String = "Dashboard"
     @Published public var commandInput: String = ""
     @Published public var voiceState: VoiceAssistantState = .idle
     @Published public var operatingMode: OperatingMode = .act
@@ -737,7 +739,6 @@ public struct GuidanceOverlayCanvasView: View {
 /// Main Dashboard, Workflow Studio, Scheduler, Memory, Models, Plugins, Activity History, Settings, and Onboarding shell.
 public struct GlideMainDashboardView: View {
     @ObservedObject var viewModel: GlideAppViewModel
-    @State private var selectedTab: String = "Dashboard"
 
     public init(viewModel: GlideAppViewModel) {
         self.viewModel = viewModel
@@ -745,7 +746,7 @@ public struct GlideMainDashboardView: View {
 
     public var body: some View {
         NavigationSplitView {
-            List(selection: $selectedTab) {
+            List(selection: $viewModel.selectedTab) {
                 Label("Dashboard", systemImage: "sparkles").tag("Dashboard")
                 Label("Workflow Studio", systemImage: "flowchart").tag("Workflows")
                 Label("Scheduler", systemImage: "calendar.badge.clock").tag("Scheduler")
@@ -760,7 +761,7 @@ public struct GlideMainDashboardView: View {
         } detail: {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    switch selectedTab {
+                    switch viewModel.selectedTab {
                     case "Workflows":
                         workflowStudioSection
                     case "Scheduler":

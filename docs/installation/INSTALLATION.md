@@ -35,7 +35,7 @@ export APPLE_DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)"
 export APPLE_NOTARY_PROFILE="glide-notary-profile"
 ./scripts/build/build_macos_app.sh
 ```
-Without these variables, the script produces an ad-hoc signed local development build (`Glide.app` and `Glide-0.1.0-arm64.dmg`) and does **not** perform notarization.
+Without these variables, the script produces an ad-hoc signed local development build (`Glide.app` and `Glide-1.0.0-rc1-arm64.dmg`) and does **not** perform notarization.
 
 ---
 
@@ -72,6 +72,7 @@ Glide connects to any local OpenAI-compatible inference server (`SwiftLM` for na
 
 ## Troubleshooting
 
+- **macOS 27 / Command Line Tools Build Issues:** Glide avoids `@State` SwiftUI macros (which require full Xcode's `SwiftUIMacros` plugin) and imports `Combine` explicitly for Swift 6.2+/6.4 (SE-0444), so it builds with standalone Command Line Tools as well as full Xcode. If upgrading from an earlier commit, clear stale SwiftBuild cache with `rm -rf .build` before running `./scripts/build/build_macos_app.sh`.
 - **Accessibility Permission Denied:** Open `System Settings > Privacy & Security > Accessibility`, toggle Glide off and back on after rebuilding a new local binary.
 - **Playwright Browser Automation Fails:** Run `cd services/browser && npm install` and ensure Chromium is installed (`npx playwright install chromium`).
 - **Database Integrity Warning:** Run `glide doctor` to execute `PRAGMA integrity_check` and verify all 25 tables.

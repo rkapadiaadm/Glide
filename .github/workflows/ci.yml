@@ -53,6 +53,42 @@ jobs:
           name: Glide-macOS-arm64-rc1-dmg
           path: dist/Glide-1.0.0-rc1-arm64.dmg
 
+  macos-27-apple-silicon:
+    name: macOS 27 Apple Silicon (Swift 6.4 + CLT Compatibility)
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify macOS 27 & Swift 6.4 Environment
+        run: |
+          sw_vers
+          uname -a
+          swift --version
+          xcode-select -p || true
+          ls -la /Library/Developer/CommandLineTools 2>/dev/null || true
+
+      - name: Run Automated Test Suite (Swift 6.4)
+        run: swift test
+
+      - name: Assemble Release Glide.app and DMG (Swift 6.4 SwiftBuild)
+        run: ./scripts/build/build_macos_app.sh
+
+      - name: Verify Standalone CommandLineTools Release Build (if installed)
+        run: |
+          if [[ -d "/Library/Developer/CommandLineTools" ]]; then
+            echo "==> Testing Release GlideApp with standalone CommandLineTools..."
+            DEVELOPER_DIR="/Library/Developer/CommandLineTools" swift build --scratch-path .build-clt -c release --product GlideApp
+          else
+            echo "Standalone /Library/Developer/CommandLineTools not present on runner; Xcode 27 Swift 6.4 Release build verified above."
+          fi
+
+      - name: Upload macOS 27 Glide.dmg Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Glide-macOS27-arm64-rc1-dmg
+          path: dist/Glide-1.0.0-rc1-arm64.dmg
+
   linux-x86_64:
     name: Ubuntu 24.04 Linux (Core Build, Test & Benchmarks)
     runs-on: ubuntu-24.04

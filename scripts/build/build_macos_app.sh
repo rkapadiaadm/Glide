@@ -10,21 +10,27 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "NOTE: Building Glide.app and Glide.dmg requires macOS (Darwin)."
   echo "Building cross-platform Swift release binaries (glide CLI) on $(uname -s) instead..."
   swift build -c release --product glide
+  BIN_DIR="$(swift build -c release --show-bin-path)"
   mkdir -p "${DIST_DIR}"
-  cp -f "${ROOT_DIR}/.build/release/glide" "${DIST_DIR}/glide"
+  cp -f "${BIN_DIR}/glide" "${DIST_DIR}/glide"
   echo "Built: ${DIST_DIR}/glide"
   exit 0
 fi
 
 echo "==> Building GlideApp and glide CLI (Release, Apple Silicon)..."
+echo "    Swift: $(swift --version | head -n 1)"
+echo "    Developer dir: $(xcode-select -p 2>/dev/null || echo unknown)"
 swift build -c release --product GlideApp
 swift build -c release --product glide
+
+BIN_DIR="$(swift build -c release --show-bin-path)"
+echo "==> Resolved Release binary directory: ${BIN_DIR}"
 
 echo "==> Assembling ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
-cp "${ROOT_DIR}/.build/release/GlideApp" "${APP_BUNDLE}/Contents/MacOS/GlideApp"
-cp "${ROOT_DIR}/.build/release/glide" "${APP_BUNDLE}/Contents/MacOS/glide"
+cp "${BIN_DIR}/GlideApp" "${APP_BUNDLE}/Contents/MacOS/GlideApp"
+cp "${BIN_DIR}/glide" "${APP_BUNDLE}/Contents/MacOS/glide"
 cp "${ROOT_DIR}/apps/macos/Resources/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 cp -R "${ROOT_DIR}/models" "${APP_BUNDLE}/Contents/Resources/models"
 cp -R "${ROOT_DIR}/database" "${APP_BUNDLE}/Contents/Resources/database"

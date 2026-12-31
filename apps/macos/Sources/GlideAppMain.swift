@@ -8,6 +8,12 @@ import AppKit
 import SwiftUI
 
 @MainActor
+private final class KeyableFloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor
 final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var commandPanel: NSPanel?
@@ -23,6 +29,12 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
         setupGuidanceOverlayPanel()
         setupGlobalShortcuts()
         showFloatingCommandBar()
+        NSApp.activate()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showFloatingCommandBar()
+        return true
     }
 
     private func setupMenuBar() {
@@ -41,7 +53,7 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupFloatingCommandBar() {
-        let panel = NSPanel(
+        let panel = KeyableFloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 112),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
@@ -113,6 +125,7 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
 
     private func showFloatingCommandBar() {
         commandPanel?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
     }
 
     @objc private func openDashboard() {
@@ -144,7 +157,9 @@ struct GlideMacAppEntry {
         let app = NSApplication.shared
         let delegate = GlideMacAppDelegate()
         app.delegate = delegate
-        app.run()
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
     }
 }
 #else
