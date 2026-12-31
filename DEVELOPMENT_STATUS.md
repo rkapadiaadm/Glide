@@ -4,8 +4,9 @@
 **Version:** `1.0.0-rc1` (Release Candidate 1)  
 **Verified Environments:**
 - **Linux CI & Dev Host:** Ubuntu 24.04.5 LTS (`x86_64`, Intel Xeon 4 vCPU, 15.6 GB RAM, Swift 6.4.4 / Swift 6.0 CI, Rust 1.100.0, SQLite 3.45/3.50 FTS5, Node.js 22, live Chromium Playwright)
-- **Apple Silicon macOS CI Host:** macOS 15.8.3 (`macos-15-arm64`, Xcode/Swift 6, Rust Release, `hdiutil` DMG packager)
-- **Primary Target Device:** Apple MacBook Air M4 (16/24/32+ GB Unified Memory, macOS 15+)
+- **Apple Silicon macOS 15 CI Host:** macOS 15.8.3 (`macos-15`, Swift 6.0, Rust Release, `hdiutil` DMG packager)
+- **Apple Silicon macOS 27 CI Host:** macOS 27.0.1 (`xcode-27`, Apple Swift 6.4 / 6.4.4 standalone CommandLineTools, SwiftBuild Release, `hdiutil` DMG packager — verified in CI run `52990851877`)
+- **Primary Target Device:** Apple MacBook Air M4 (16/24/32+ GB Unified Memory, macOS 15+ / macOS 27+)
 
 ---
 
