@@ -24,12 +24,29 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        configureApplicationIcon()
         setupMenuBar()
         setupFloatingCommandBar()
         setupGuidanceOverlayPanel()
         setupGlobalShortcuts()
         showFloatingCommandBar()
         NSApp.activate()
+    }
+
+    private func configureApplicationIcon() {
+        let candidates: [URL?] = [
+            Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+            Bundle.main.url(forResource: "AppIcon-macOS", withExtension: "png"),
+            Bundle.main.url(forResource: "AppIcon-UI", withExtension: "png"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("apps/macos/Resources/AppIcon.icns")
+        ]
+        for case let url? in candidates {
+            if let image = NSImage(contentsOf: url) {
+                NSApp.applicationIconImage = image
+                return
+            }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -39,7 +56,10 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupMenuBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "wind", accessibilityDescription: "Glide")
+        let menuIcon = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "Glide")
+            ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Glide")
+        menuIcon?.isTemplate = true
+        item.button?.image = menuIcon
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Show Floating Command Bar (Opt+Space)", action: #selector(toggleFloatingCommandBar), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Open Glide Dashboard", action: #selector(openDashboard), keyEquivalent: "d"))

@@ -654,6 +654,80 @@ public final class GlideAppViewModel: ObservableObject {
     }
 }
 
+@MainActor
+private enum GlideBrandAssetCache {
+    static let emblemImage: NSImage? = {
+        let candidates: [URL?] = [
+            Bundle.main.url(forResource: "AppIcon-UI", withExtension: "png"),
+            Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("apps/macos/Resources/AppIcon-UI.png")
+        ]
+        for case let url? in candidates {
+            if let image = NSImage(contentsOf: url) {
+                return image
+            }
+        }
+        return nil
+    }()
+}
+
+/// Reusable futuristic iridescent Glide brand emblem backed by the bundled AppIcon-UI artwork.
+public struct GlideBrandEmblemView: View {
+    public let size: CGFloat
+
+    public init(size: CGFloat = 32) {
+        self.size = size
+    }
+
+    public var body: some View {
+        Group {
+            if let image = GlideBrandAssetCache.emblemImage {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.05, green: 0.09, blue: 0.20),
+                                    Color(red: 0.16, green: 0.11, blue: 0.34)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Image(systemName: "bird.fill")
+                        .font(.system(size: size * 0.52, weight: .semibold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [
+                                    .glideCyan,
+                                    .glideElectricBlue,
+                                    Color(red: 0.85, green: 0.45, blue: 1.0),
+                                    Color(red: 1.0, green: 0.62, blue: 0.48)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                        .stroke(Color.glideCyan.opacity(0.45), lineWidth: 0.8)
+                )
+                .frame(width: size, height: size)
+            }
+        }
+        .shadow(color: Color.glideCyan.opacity(0.25), radius: 4, x: 0, y: 1)
+        .accessibilityLabel("Glide Logo")
+    }
+}
+
 /// Compact Floating Command Bar positioned near top-center of the screen (Section 19A).
 public struct FloatingCommandBarView: View {
     @ObservedObject var viewModel: GlideAppViewModel
@@ -668,15 +742,7 @@ public struct FloatingCommandBarView: View {
     public var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(LinearGradient(colors: [.glideElectricBlue, .glideCyan], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 28, height: 28)
-                    Image(systemName: "wind")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(.glideMidnight)
-                }
-                .accessibilityLabel("Glide Logo")
+                GlideBrandEmblemView(size: 32)
 
                 TextField("Ask or command Glide…", text: $viewModel.commandInput)
                     .textFieldStyle(.plain)
@@ -896,11 +962,16 @@ public struct GlideMainDashboardView: View {
 
     private var homeDashboardSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Glide — \(GlideThemeTokens.tagline)")
-                .font(.largeTitle.bold())
-            Text("Hardware: \(viewModel.hardware.cpuBrand) • \(String(format: "%.0f", viewModel.hardware.totalRAMGB)) GB RAM (\(viewModel.hardware.memoryTier.rawValue)) • \(viewModel.hardware.gpuDescription)")
-                .font(.subheadline)
-                .foregroundColor(.glideCyan)
+            HStack(spacing: 14) {
+                GlideBrandEmblemView(size: 52)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Glide — \(GlideThemeTokens.tagline)")
+                        .font(.largeTitle.bold())
+                    Text("Hardware: \(viewModel.hardware.cpuBrand) • \(String(format: "%.0f", viewModel.hardware.totalRAMGB)) GB RAM (\(viewModel.hardware.memoryTier.rawValue)) • \(viewModel.hardware.gpuDescription)")
+                        .font(.subheadline)
+                        .foregroundColor(.glideCyan)
+                }
+            }
 
             HStack(spacing: 14) {
                 metricCard(title: "Operating Mode", value: viewModel.operatingMode.displayName, accent: .glideElectricBlue)

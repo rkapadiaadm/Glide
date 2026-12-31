@@ -8,6 +8,8 @@
     <string>Glide</string>
     <key>CFBundleExecutable</key>
     <string>GlideApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.glide.desktop</string>
     <key>CFBundleInfoDictionaryVersion</key>
