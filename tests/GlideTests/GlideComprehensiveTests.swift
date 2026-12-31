@@ -1149,6 +1149,141 @@ final class GlideComprehensiveTests: XCTestCase {
 
         await rt.shutdown()
     }
+
+    func testGeminiInteractionsProviderRoutingKeychainAuthAndPrivacyGuards() async throws {
+        // Spin up a deterministic single-request loopback HTTP server mimicking Google Gemini Interactions API (POST /v1/interactions)
+        let serverScript = "\(tempRoot!)/mock_gemini_server.py"
+        let pyCode = """
+import http.server, json
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args): pass
+    def do_POST(self):
+        if self.path != "/v1/interactions":
+            self.send_response(404); self.end_headers(); return
+        api_key = self.headers.get("x-goog-api-key", "")
+        if api_key != "AIza-test-secret-glide-key":
+            body = json.dumps({"error": {"message": "API key not valid"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body); return
+        length = int(self.headers.get("Content-Length", "0"))
+        req = json.loads(self.rfile.read(length).decode())
+        model = req.get("model", "")
+        store = req.get("store", True)
+        sys_inst = req.get("system_instruction", "")
+        resp = {
+            "id": "int_test_001",
+            "status": "completed",
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [
+                        {"type": "text", "text": f"GeminiOK:{model}:store={store}:sys={bool(sys_inst)}"}
+                    ]
+                }
+            ]
+        }
+        body = json.dumps(resp).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+print(srv.server_address[1], flush=True)
+srv.handle_request()
+"""
+        try pyCode.write(toFile: serverScript, atomically: true, encoding: .utf8)
+        let pyBins = ["/opt/pyenv/shims/python3", "/usr/bin/python3", "/opt/homebrew/bin/python3"]
+        guard let pyBin = pyBins.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: pyBin)
+        proc.arguments = [serverScript]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+        defer { if proc.isRunning { proc.terminate() } }
+
+        var portLine = ""
+        for _ in 0..<40 {
+            let chunk = outPipe.fileHandleForReading.availableData
+            if let s = String(data: chunk, encoding: .utf8), !s.isEmpty {
+                portLine += s
+                if portLine.contains("\n") { break }
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let port = Int(portLine.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        XCTAssertGreaterThan(port, 0)
+
+        let secrets = EphemeralSecretStore()
+        try await secrets.setSecret("AIza-test-secret-glide-key", forAccount: GeminiInteractionsProvider.defaultKeychainAccount, service: "com.glide.desktop")
+
+        let gemini = GeminiInteractionsProvider(
+            baseURL: URL(string: "http://127.0.0.1:\(port)/v1")!,
+            secretStore: secrets
+        )
+        let avail = await gemini.isAvailable()
+        XCTAssertTrue(avail)
+
+        let router = ModelRouter(hardware: HardwareDetector().detect(), routingMode: .hybrid)
+        await router.registerProvider(gemini)
+        await router.setCloudModelId("gemini-helium")
+
+        let response = try await router.infer(InferenceRequest(
+            messages: [
+                InferenceMessage(role: "system", content: "You are Glide."),
+                InferenceMessage(role: "user", content: "Say hello"),
+            ],
+            requiredTier: .tier2LocalReasoning,
+            operatingMode: .ask
+        ))
+        XCTAssertFalse(response.isLocal)
+        XCTAssertEqual(response.modelId, "gemini-helium")
+        XCTAssertEqual(response.content, "GeminiOK:gemini-helium:store=False:sys=True")
+
+        // Verify Local-Only and Private Session strictly block Gemini cloud inference
+        await router.setRoutingMode(.localOnly)
+        do {
+            _ = try await router.infer(InferenceRequest(
+                messages: [InferenceMessage(role: "user", content: "hi")],
+                requiredTier: .tier4CloudAdvanced
+            ))
+            XCTFail("Local-Only must block Gemini cloud calls")
+        } catch GlideError.localOnlyViolation {}
+
+        await router.setRoutingMode(.cloudPreferred)
+        let privateDecision = try await router.route(InferenceRequest(
+            messages: [InferenceMessage(role: "user", content: "secret")],
+            operatingMode: .privateSession
+        ))
+        XCTAssertTrue(privateDecision.useLocal)
+
+        // Verify GlideRuntime.configureGemini & disconnectGemini persist model only in SQLite (never key)
+        let rt = try await GlideRuntime(
+            databasePath: "\(tempRoot!)/gemini_rt.sqlite",
+            browserBridgePath: "\(repoRootPath())/services/browser/browser_bridge.mjs",
+            repoRoot: repoRootPath(),
+            useNativeEventKit: false
+        )
+        try await rt.configureGemini(apiKey: "AIza-test-secret-glide-key", modelId: "gemini-4-neon", switchRoutingMode: .hybrid)
+        let configured = await rt.isGeminiConfigured()
+        XCTAssertTrue(configured)
+        let savedModel = await rt.modelRouter.currentCloudModelId()
+        XCTAssertEqual(savedModel, "gemini-4-neon")
+        let settingsDump = try await rt.database.query("SELECT key, value_json FROM application_settings;")
+        XCTAssertFalse(settingsDump.description.contains("AIza-test-secret-glide-key"), "Gemini API key must never be stored in SQLite")
+
+        try await rt.disconnectGemini()
+        let afterDisconnect = await rt.isGeminiConfigured()
+        XCTAssertFalse(afterDisconnect)
+        await rt.shutdown()
+    }
 }
 
 private actor LockedOrderTracker {

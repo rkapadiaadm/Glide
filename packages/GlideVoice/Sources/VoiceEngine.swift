@@ -257,6 +257,73 @@ public actor StreamingTranscriptCoordinator {
 }
 
 #if os(macOS)
+/// Non-isolated CoreAudio / Apple Speech bridge helpers.
+/// In Swift 6 mode (SE-0423), closures defined inside `@MainActor` types inherit main-actor isolation and
+/// trap with `_dispatch_assert_queue_fail` when invoked on CoreAudio HAL or Speech XPC background queues.
+/// Isolating tap and recognition setup in this non-isolated helper eliminates that crash completely.
+private enum NonisolatedSpeechBridge {
+    static func requestMicrophoneAccess() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: .audio)
+        case .denied, .restricted:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    static func requestSpeechAccess() async -> SFSpeechRecognizerAuthorizationStatus {
+        let current = SFSpeechRecognizer.authorizationStatus()
+        if current != .notDetermined {
+            return current
+        }
+        return await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    static func installAudioTap(
+        on inputNode: AVAudioInputNode,
+        format: AVAudioFormat,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        vad: VoiceActivityDetector,
+        onLevel: @escaping @Sendable (Float) -> Void
+    ) {
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            request.append(buffer)
+            guard let channelData = buffer.floatChannelData?[0] else { return }
+            let count = Int(buffer.frameLength)
+            guard count > 0 else { return }
+            let slice = Array(UnsafeBufferPointer(start: channelData, count: count))
+            Task {
+                let decision = await vad.processFrame(slice)
+                if decision.isSpeech {
+                    onLevel(decision.rmsEnergy)
+                }
+            }
+        }
+    }
+
+    static func startRecognitionTask(
+        recognizer: SFSpeechRecognizer,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onResult: @escaping @Sendable (String, Bool, String?) -> Void
+    ) -> SFSpeechRecognitionTask {
+        recognizer.recognitionTask(with: request) { result, error in
+            if let result {
+                onResult(result.bestTranscription.formattedString, result.isFinal, nil)
+            } else if let error {
+                onResult("", true, error.localizedDescription)
+            }
+        }
+    }
+}
+
 /// Native macOS audio capture, on-device Speech recognition, and interruptible AVSpeechSynthesizer TTS.
 @MainActor
 public final class MacOSVoiceIO: NSObject {
@@ -264,6 +331,8 @@ public final class MacOSVoiceIO: NSObject {
     private var audioEngine: AVAudioEngine?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var tapInstalled: Bool = false
+    private var sessionGeneration: UInt64 = 0
     private let vad = VoiceActivityDetector()
 
     public override init() {
@@ -287,48 +356,97 @@ public final class MacOSVoiceIO: NSObject {
     public func startListening(
         locale: String = "en-US",
         onPartial: @escaping @Sendable (String, Bool, Float) -> Void
-    ) throws {
+    ) async throws {
         stopListening()
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)), recognizer.isAvailable else {
-            throw GlideError.unsupportedOnPlatform("Apple Speech recognizer is not available for locale \(locale).")
+        sessionGeneration &+= 1
+        let myGeneration = sessionGeneration
+
+        let micGranted = await NonisolatedSpeechBridge.requestMicrophoneAccess()
+        guard micGranted else {
+            throw GlideError.permissionDenied(
+                scope: "macOS Microphone",
+                capability: "audio-input",
+                reason: "Grant Glide Microphone access in System Settings > Privacy & Security > Microphone."
+            )
         }
+
+        let speechStatus = await NonisolatedSpeechBridge.requestSpeechAccess()
+        guard speechStatus == .authorized else {
+            throw GlideError.permissionDenied(
+                scope: "macOS Speech Recognition",
+                capability: "speech-recognition",
+                reason: "Grant Glide Speech Recognition access in System Settings > Privacy & Security > Speech Recognition."
+            )
+        }
+
+        // Abort safely if user muted/stopped while waiting on macOS TCC dialogs
+        guard myGeneration == sessionGeneration else { return }
+
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)), recognizer.isAvailable else {
+            throw GlideError.unsupportedOnPlatform("Apple Speech recognizer is not available for locale \(locale). Enable Dictation/Siri language support in System Settings.")
+        }
+
         let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw GlideError.executionFailed(
+                pathway: .nativeAPI,
+                message: "No active audio input device detected (0 Hz / 0 channels). Check System Settings > Sound > Input."
+            )
+        }
+
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         if recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
 
-        let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [vad] buffer, _ in
-            request.append(buffer)
-            if let channelData = buffer.floatChannelData?[0] {
-                let count = Int(buffer.frameLength)
-                let slice = Array(UnsafeBufferPointer(start: channelData, count: count))
-                Task {
-                    let decision = await vad.processFrame(slice)
-                    if decision.isSpeech {
-                        onPartial("", false, decision.rmsEnergy)
-                    }
-                }
-            }
+        NonisolatedSpeechBridge.installAudioTap(
+            on: inputNode,
+            format: format,
+            request: request,
+            vad: vad
+        ) { rms in
+            onPartial("", false, rms)
         }
+        self.tapInstalled = true
 
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            self.tapInstalled = false
+            throw GlideError.executionFailed(
+                pathway: .nativeAPI,
+                message: "Could not start audio capture: \(error.localizedDescription)"
+            )
+        }
+
         self.audioEngine = engine
         self.recognitionRequest = request
-        self.recognitionTask = recognizer.recognitionTask(with: request) { result, _ in
-            if let result {
-                onPartial(result.bestTranscription.formattedString, result.isFinal, 0.5)
+        self.recognitionTask = NonisolatedSpeechBridge.startRecognitionTask(
+            recognizer: recognizer,
+            request: request
+        ) { text, isFinal, _ in
+            if !text.isEmpty || isFinal {
+                onPartial(text, isFinal, 0.5)
             }
         }
     }
 
     public func stopListening() {
-        audioEngine?.stop()
-        audioEngine?.inputNode.removeTap(onBus: 0)
+        sessionGeneration &+= 1
+        if let engine = audioEngine {
+            if tapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
+            if engine.isRunning {
+                engine.stop()
+            }
+        }
         recognitionRequest?.endAudio()
         recognitionTask?.cancel()
         audioEngine = nil

@@ -123,6 +123,11 @@ public final class GlideAppViewModel: ObservableObject {
     @Published public var authorizedFolderInput: String = ""
     @Published public var authorizedAppInput: String = "Safari"
     @Published public var cloudAPIKeyInput: String = ""
+    @Published public var geminiAPIKeyInput: String = ""
+    @Published public var selectedGeminiModelId: String = "gemini-helium"
+    @Published public var isGeminiConfigured: Bool = false
+    @Published public var geminiStatusText: String = "Not configured — paste a Google AI Studio key below"
+    @Published public var isTestingGemini: Bool = false
     @Published public var guidanceOverlays: [GuidanceOverlayItem] = []
     @Published public var isAccessibilityGranted: Bool = false
     @Published public var isScreenRecordingGranted: Bool = false
@@ -160,6 +165,12 @@ public final class GlideAppViewModel: ObservableObject {
             if let savedModeStr = try? await rt.settings.get(String.self, forKey: "operating_mode"),
                let savedMode = OperatingMode(rawValue: savedModeStr) {
                 self.operatingMode = savedMode
+            }
+            self.routingMode = await rt.modelRouter.currentRoutingMode()
+            self.selectedGeminiModelId = await rt.modelRouter.currentCloudModelId()
+            self.isGeminiConfigured = await rt.isGeminiConfigured()
+            if self.isGeminiConfigured {
+                self.geminiStatusText = "Connected (\(self.selectedGeminiModelId)) via macOS Keychain"
             }
             await refreshLiveDashboards()
             await refreshPermissionStatuses()
@@ -300,25 +311,39 @@ public final class GlideAppViewModel: ObservableObject {
             voiceIO.stopListening()
             voiceState = .idle
             waveformLevel = 0.15
+            statusMessage = "Microphone muted."
         } else {
             voiceState = .listening
-            do {
-                try voiceIO.startListening(locale: voiceConfig.localeIdentifier) { [weak self] text, isFinal, rms in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        self.waveformLevel = min(1.0, max(0.2, CGFloat(rms) * 8.0))
-                        if !text.isEmpty {
-                            self.commandInput = text
-                            if isFinal {
-                                self.submitCommand()
+            statusMessage = "Listening… speak a command (or click mic again to mute)."
+            let locale = voiceConfig.localeIdentifier
+            let continuous = voiceConfig.continuousConversationMode
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.voiceIO.startListening(locale: locale) { [weak self] text, isFinal, rms in
+                        Task { @MainActor [weak self] in
+                            guard let self, !self.isMicrophoneMuted else { return }
+                            self.waveformLevel = min(1.0, max(0.2, CGFloat(rms) * 8.0))
+                            if !text.isEmpty {
+                                self.commandInput = text
+                                if isFinal {
+                                    if !continuous {
+                                        self.voiceIO.stopListening()
+                                        self.isMicrophoneMuted = true
+                                        self.waveformLevel = 0.15
+                                    }
+                                    self.submitCommand()
+                                }
                             }
                         }
                     }
+                } catch {
+                    self.voiceIO.stopListening()
+                    self.isMicrophoneMuted = true
+                    self.waveformLevel = 0.15
+                    self.voiceState = .error
+                    self.statusMessage = error.localizedDescription
                 }
-            } catch {
-                isMicrophoneMuted = true
-                voiceState = .error
-                statusMessage = error.localizedDescription
             }
         }
     }
@@ -394,6 +419,84 @@ public final class GlideAppViewModel: ObservableObject {
         }
     }
 
+    public func updateRoutingMode(_ mode: ModelRoutingMode) {
+        routingMode = mode
+        Task {
+            await runtime?.setRoutingMode(mode)
+            statusMessage = "AI routing policy set to \(mode.rawValue)."
+        }
+    }
+
+    public func openGoogleAIStudio() {
+        if let url = URL(string: "https://aistudio.google.com/apikey") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func saveAndEnableGemini() {
+        let enteredKey = geminiAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelId = selectedGeminiModelId
+        geminiAPIKeyInput = ""
+        // When explicitly enabling Gemini, switch from localOnly/localPreferred to hybrid so Gemini works right away
+        let targetRouting: ModelRoutingMode? = (routingMode == .localOnly || routingMode == .localPreferred) ? .hybrid : nil
+        Task {
+            guard let rt = runtime else {
+                geminiStatusText = "Runtime still initializing…"
+                return
+            }
+            do {
+                try await rt.configureGemini(
+                    apiKey: enteredKey.isEmpty ? nil : enteredKey,
+                    modelId: modelId,
+                    switchRoutingMode: targetRouting
+                )
+                if let targetRouting {
+                    self.routingMode = targetRouting
+                }
+                self.isGeminiConfigured = await rt.isGeminiConfigured()
+                self.geminiStatusText = "Connected (\(modelId)) — API key stored in macOS Keychain"
+                self.statusMessage = "Google Gemini (\(modelId)) enabled under \(self.routingMode.rawValue) routing."
+                await refreshLiveDashboards()
+            } catch {
+                self.geminiStatusText = "Setup error: \(error.localizedDescription)"
+                self.statusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func testGeminiConnection() {
+        isTestingGemini = true
+        geminiStatusText = "Testing connection to Google Gemini (\(selectedGeminiModelId))…"
+        Task {
+            defer { self.isTestingGemini = false }
+            guard let rt = runtime else { return }
+            do {
+                let resp = try await rt.testGeminiConnection()
+                self.isGeminiConfigured = true
+                self.geminiStatusText = "Verified \(resp.modelId) in \(String(format: "%.0f", resp.latencyMs)) ms: \(resp.content.prefix(80))"
+                self.statusMessage = self.geminiStatusText
+            } catch {
+                self.geminiStatusText = "Connection test failed: \(error.localizedDescription)"
+                self.statusMessage = self.geminiStatusText
+            }
+        }
+    }
+
+    public func disconnectGemini() {
+        Task {
+            guard let rt = runtime else { return }
+            do {
+                try await rt.disconnectGemini()
+                self.isGeminiConfigured = false
+                self.geminiStatusText = "Disconnected — Gemini API key removed from Keychain"
+                self.statusMessage = self.geminiStatusText
+                await refreshLiveDashboards()
+            } catch {
+                self.geminiStatusText = error.localizedDescription
+            }
+        }
+    }
+
     public func saveCloudAPIKeyToKeychain() {
         let secret = cloudAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !secret.isEmpty else { return }
@@ -401,7 +504,7 @@ public final class GlideAppViewModel: ObservableObject {
         Task {
             do {
                 try await runtime?.secretStore.setSecret(secret, forAccount: "cloud_openai_key", service: "com.glide.desktop")
-                statusMessage = "API key saved securely to macOS Keychain (never written to SQLite)."
+                statusMessage = "OpenAI-compatible API key saved securely to macOS Keychain (never written to SQLite)."
             } catch {
                 statusMessage = error.localizedDescription
             }
@@ -982,19 +1085,90 @@ public struct GlideMainDashboardView: View {
     }
 
     private var modelDashboardSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("AI Model Manager & Router").font(.title.bold())
                 Spacer()
                 Button("Probe Local Inference Servers") { viewModel.probeLocalModels() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
             }
-            Picker("Routing Policy", selection: $viewModel.routingMode) {
-                ForEach(ModelRoutingMode.allCases, id: \.self) { mode in
-                    Text(mode.rawValue).tag(mode)
+
+            // Dedicated Google Gemini Setup Card (uses official Gemini Interactions API v1 + macOS Keychain)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Google Gemini (Cloud AI)", systemImage: "sparkles")
+                        .font(.headline)
+                        .foregroundColor(.glideCyan)
+                    Spacer()
+                    Text(viewModel.isGeminiConfigured ? "Connected" : "Not Connected")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(viewModel.isGeminiConfigured ? Color.glideSuccess.opacity(0.2) : Color.glideWarning.opacity(0.2))
+                        .foregroundColor(viewModel.isGeminiConfigured ? .glideSuccess : .glideWarning)
+                        .clipShape(Capsule())
                 }
+
+                Text("1. Open Google AI Studio and create a Gemini API key. 2. Choose your Gemini model and paste your key below (stored securely in macOS Keychain, never SQLite). 3. Click Save & Enable Gemini.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                HStack(spacing: 10) {
+                    Button("Get Gemini API Key (Google AI Studio)") { viewModel.openGoogleAIStudio() }
+                        .buttonStyle(.bordered)
+                    Picker("Gemini Model", selection: $viewModel.selectedGeminiModelId) {
+                        ForEach(GeminiInteractionsProvider.recommendedModels, id: \.id) { item in
+                            Text(item.name).tag(item.id)
+                        }
+                    }
+                    .frame(maxWidth: 280)
+                }
+
+                HStack(spacing: 8) {
+                    SecureField(
+                        viewModel.isGeminiConfigured
+                            ? "API key saved in Keychain (paste new key to replace, or click Save to update model)"
+                            : "Paste Google Gemini API Key (AIza…)",
+                        text: $viewModel.geminiAPIKeyInput
+                    )
+                    .textFieldStyle(.roundedBorder)
+
+                    Button("Save & Enable Gemini") { viewModel.saveAndEnableGemini() }
+                        .buttonStyle(.borderedProminent)
+
+                    Button(viewModel.isTestingGemini ? "Testing…" : "Test Gemini") { viewModel.testGeminiConnection() }
+                        .buttonStyle(.bordered)
+                        .disabled(viewModel.isTestingGemini || !viewModel.isGeminiConfigured)
+
+                    if viewModel.isGeminiConfigured {
+                        Button("Remove", role: .destructive) { viewModel.disconnectGemini() }
+                            .buttonStyle(.bordered)
+                    }
+                }
+
+                Text(viewModel.geminiStatusText)
+                    .font(.caption)
+                    .foregroundColor(viewModel.isGeminiConfigured ? .glideSuccess : .secondary)
             }
-            .pickerStyle(.segmented)
+            .padding(14)
+            .background(Color.glideGraphite)
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.glideElectricBlue.opacity(0.45), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Routing Policy (Use Hybrid or Cloud Preferred for Gemini; Local Only blocks all cloud calls)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Picker("Routing Policy", selection: Binding(
+                    get: { viewModel.routingMode },
+                    set: { viewModel.updateRoutingMode($0) }
+                )) {
+                    ForEach(ModelRoutingMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
 
             if !viewModel.localServerProbes.isEmpty {
                 ForEach(viewModel.localServerProbes, id: \.baseURL) { probe in
@@ -1012,7 +1186,7 @@ public struct GlideMainDashboardView: View {
             }
 
             HStack {
-                SecureField("Optional Cloud OpenAI-Compatible API Key (stored in Keychain)", text: $viewModel.cloudAPIKeyInput)
+                SecureField("Optional Custom OpenAI-Compatible API Key (stored in Keychain)", text: $viewModel.cloudAPIKeyInput)
                     .textFieldStyle(.roundedBorder)
                 Button("Save to Keychain") { viewModel.saveCloudAPIKeyToKeychain() }
             }
@@ -1026,7 +1200,7 @@ public struct GlideMainDashboardView: View {
                             .foregroundColor(.secondary)
                     }
                     Spacer()
-                    Text("\(model.downloadSizeMB) MB").font(.caption.monospacedDigit())
+                    Text(model.isCloud ? "Cloud API" : "\(model.downloadSizeMB) MB").font(.caption.monospacedDigit())
                 }
                 .padding(12)
                 .background(Color.glideGraphite)

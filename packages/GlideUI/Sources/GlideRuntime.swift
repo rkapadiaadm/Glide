@@ -143,10 +143,31 @@ public actor GlideRuntime {
         self.recorder = TeachGlideRecorder()
         self.scheduler = WorkflowScheduler(workflowEngine: workflowEngine, database: db)
 
-        // Hydrate persisted permissions, workflows, and scheduled jobs from SQLite across restarts
+        // Hydrate persisted permissions, workflows, scheduled jobs, and AI routing settings from SQLite across restarts
         try? await permissionStore.hydrate(into: permissionManager)
         try? await workflowEngine.loadFromDatabase()
         try? await scheduler.loadFromDatabase()
+
+        if let savedRoutingStr = try? await settings.get(String.self, forKey: "routing_mode"),
+           let savedRouting = ModelRoutingMode(rawValue: savedRoutingStr) {
+            await modelRouter.setRoutingMode(savedRouting)
+        }
+        if let savedGeminiModel = try? await settings.get(String.self, forKey: "gemini_model_id"),
+           !savedGeminiModel.isEmpty {
+            await modelRouter.setCloudModelId(savedGeminiModel)
+        }
+        // Automatically register Google Gemini if a Keychain key (or GEMINI_API_KEY env var) is present
+        let existingKey = (try? await secretStore.getSecret(
+            forAccount: GeminiInteractionsProvider.defaultKeychainAccount,
+            service: "com.glide.desktop"
+        ))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let existingKey, !existingKey.isEmpty {
+            await modelRouter.registerProvider(GeminiInteractionsProvider(secretStore: secretStore))
+        } else if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !envKey.isEmpty {
+            try? await secretStore.setSecret(envKey, forAccount: GeminiInteractionsProvider.defaultKeychainAccount, service: "com.glide.desktop")
+            await modelRouter.registerProvider(GeminiInteractionsProvider(secretStore: secretStore))
+        }
     }
 
     public func setOperatingMode(_ mode: OperatingMode) async {
@@ -154,6 +175,76 @@ public actor GlideRuntime {
         await contextManager.setOperatingMode(mode)
         try? await settings.set(mode.rawValue, forKey: "operating_mode")
         try? await audit.logEvent(eventType: "mode.switch", actor: "user", severity: "info", subject: mode.rawValue)
+    }
+
+    public func setRoutingMode(_ mode: ModelRoutingMode) async {
+        await modelRouter.setRoutingMode(mode)
+        try? await settings.set(mode.rawValue, forKey: "routing_mode")
+        try? await audit.logEvent(eventType: "model.routing_mode", actor: "user", severity: "info", subject: mode.rawValue)
+    }
+
+    /// Saves a Google Gemini API key securely into Keychain (never SQLite), registers `GeminiInteractionsProvider`,
+    /// persists the selected model ID, and optionally updates the routing mode.
+    public func configureGemini(
+        apiKey: String? = nil,
+        modelId: String = "gemini-helium",
+        switchRoutingMode: ModelRoutingMode? = nil
+    ) async throws {
+        if let rawKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !rawKey.isEmpty {
+            try await secretStore.setSecret(
+                rawKey,
+                forAccount: GeminiInteractionsProvider.defaultKeychainAccount,
+                service: "com.glide.desktop"
+            )
+        }
+        let stored = try await secretStore.getSecret(
+            forAccount: GeminiInteractionsProvider.defaultKeychainAccount,
+            service: "com.glide.desktop"
+        )?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let stored, !stored.isEmpty else {
+            throw GlideError.invalidInput("Please enter a valid Google Gemini API key from https://aistudio.google.com/apikey.")
+        }
+
+        await modelRouter.registerProvider(GeminiInteractionsProvider(secretStore: secretStore))
+        await modelRouter.setCloudModelId(modelId)
+        try? await settings.set(modelId, forKey: "gemini_model_id")
+        if let switchRoutingMode {
+            await setRoutingMode(switchRoutingMode)
+        }
+        try? await audit.logEvent(eventType: "model.gemini_configured", actor: "user", severity: "info", subject: modelId)
+    }
+
+    public func disconnectGemini() async throws {
+        try await secretStore.deleteSecret(
+            forAccount: GeminiInteractionsProvider.defaultKeychainAccount,
+            service: "com.glide.desktop"
+        )
+        await modelRouter.unregisterProvider(providerId: GeminiInteractionsProvider.defaultProviderId)
+        try? await audit.logEvent(eventType: "model.gemini_disconnected", actor: "user", severity: "info", subject: "google_gemini")
+    }
+
+    public func isGeminiConfigured() async -> Bool {
+        let hasKey = ((try? await secretStore.getSecret(
+            forAccount: GeminiInteractionsProvider.defaultKeychainAccount,
+            service: "com.glide.desktop"
+        ))?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+        guard hasKey else { return false }
+        return await modelRouter.hasCloudProvider()
+    }
+
+    public func testGeminiConnection() async throws -> InferenceResponse {
+        let provider = GeminiInteractionsProvider(secretStore: secretStore)
+        let modelId = await modelRouter.currentCloudModelId()
+        return try await provider.generate(
+            modelId: modelId,
+            request: InferenceRequest(
+                messages: [InferenceMessage(role: "user", content: "Reply with exactly: Glide Gemini Ready")],
+                requiredTier: .tier4CloudAdvanced,
+                operatingMode: .ask,
+                maxTokens: 2048,
+                temperature: 0.0
+            )
+        )
     }
 
     public func authorizeFolder(_ path: String) async {
@@ -317,12 +408,16 @@ public actor GlideRuntime {
         do {
             let task = try await planner.plan(objective: trimmed, mode: operatingMode, trust: trust)
             if task.steps.isEmpty {
-                // Attempt routed LLM inference if a local or authorized cloud provider is registered
+                // Attempt routed LLM inference if a local or authorized cloud provider (e.g. Google Gemini) is registered
                 do {
                     let response = try await modelRouter.infer(InferenceRequest(
-                        messages: [InferenceMessage(role: "user", content: trimmed)],
+                        messages: [
+                            InferenceMessage(role: "system", content: "You are Glide, a fast, privacy-first desktop AI assistant. Give clear, concise, helpful responses."),
+                            InferenceMessage(role: "user", content: trimmed),
+                        ],
                         requiredTier: .tier2LocalReasoning,
-                        operatingMode: operatingMode
+                        operatingMode: operatingMode,
+                        maxTokens: 2048
                     ))
                     return CommandExecutionOutcome(
                         status: "completed",
@@ -335,7 +430,7 @@ public actor GlideRuntime {
                 } catch {
                     return CommandExecutionOutcome(
                         status: "error",
-                        summary: "No deterministic match and no local inference server running (\(error.localizedDescription)). Start SwiftLM/Ollama/llama-server or try a direct command.",
+                        summary: "No AI model active (\(error.localizedDescription)). Configure Google Gemini in AI Models (Hybrid / Cloud Preferred) or start a local Ollama/MLX server.",
                         latencyMs: GlideClock.monotonicMs() - start,
                         pendingConfirmationAction: nil,
                         pendingConfirmationRisk: nil,

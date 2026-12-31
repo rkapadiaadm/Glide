@@ -196,6 +196,165 @@ public struct OpenAICompatibleProvider: InferenceProvider {
     }
 }
 
+public struct GeminiModelOption: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let summary: String
+
+    public init(id: String, name: String, summary: String) {
+        self.id = id
+        self.name = name
+        self.summary = summary
+    }
+}
+
+/// Native Google Gemini Interactions REST API (`POST /v1/interactions`) provider.
+/// Reads the user's API key securely from `SecretStore` (macOS Keychain) and sends `x-goog-api-key`
+/// with `store: false` by default for user privacy.
+public struct GeminiInteractionsProvider: InferenceProvider {
+    public static let defaultProviderId = "google_gemini"
+    public static let defaultKeychainAccount = "gemini_api_key"
+    public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com/v1")!
+    public static let recommendedModels: [GeminiModelOption] = [
+        GeminiModelOption(id: "gemini-helium", name: "Gemini Helium (Recommended)", summary: "Fast, token-efficient 1M default for everyday chat, coding, and agentic tasks"),
+        GeminiModelOption(id: "gemini-4-neon", name: "Gemini 4 Neon", summary: "Frontier-level intelligence with fast end-to-end task completion (1M context)"),
+        GeminiModelOption(id: "gemini-4-carbon", name: "Gemini 4 Carbon", summary: "Strongest frontier reasoning model for complex workflows & coding (1M context)"),
+        GeminiModelOption(id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", summary: "Fastest, lowest-cost high-throughput execution (1M context)"),
+    ]
+
+    public let providerId: String
+    public let isLocal: Bool = false
+    public let baseURL: URL
+    private let apiKeyAccount: String
+    private let secretStore: any SecretStore
+    private let storeInteractions: Bool
+
+    public init(
+        providerId: String = GeminiInteractionsProvider.defaultProviderId,
+        baseURL: URL = GeminiInteractionsProvider.defaultBaseURL,
+        apiKeyAccount: String = GeminiInteractionsProvider.defaultKeychainAccount,
+        secretStore: any SecretStore,
+        storeInteractions: Bool = false
+    ) {
+        self.providerId = providerId
+        self.baseURL = baseURL
+        self.apiKeyAccount = apiKeyAccount
+        self.secretStore = secretStore
+        self.storeInteractions = storeInteractions
+    }
+
+    public func isAvailable() async -> Bool {
+        if let token = try? await secretStore.getSecret(forAccount: apiKeyAccount, service: "com.glide.desktop"),
+           !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return false
+    }
+
+    public func generate(modelId: String, request: InferenceRequest) async throws -> InferenceResponse {
+        let start = GlideClock.monotonicMs()
+        guard let apiKey = try await secretStore.getSecret(forAccount: apiKeyAccount, service: "com.glide.desktop"),
+              !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw GlideError.modelUnavailable("Google Gemini API key is not configured. Add your key from https://aistudio.google.com/apikey in Glide > AI Models.")
+        }
+
+        let url = baseURL.appendingPathComponent("interactions")
+        var urlRequest = URLRequest(url: url)
+        urlRequest.httpMethod = "POST"
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "x-goog-api-key")
+        urlRequest.timeoutInterval = 60.0
+
+        let systemMessages = request.messages.filter { $0.role == "system" }.map(\.content)
+        let nonSystemMessages = request.messages.filter { $0.role != "system" }
+        let inputText: String
+        if nonSystemMessages.count == 1 {
+            inputText = nonSystemMessages[0].content
+        } else {
+            inputText = nonSystemMessages.map { "\($0.role.capitalized): \($0.content)" }.joined(separator: "\n\n")
+        }
+
+        struct GenerationConfigDTO: Encodable {
+            let temperature: Double
+            let max_output_tokens: Int
+        }
+        struct CreateInteractionPayload: Encodable {
+            let model: String
+            let input: String
+            let system_instruction: String?
+            let store: Bool
+            let generation_config: GenerationConfigDTO
+        }
+
+        let payload = CreateInteractionPayload(
+            model: modelId,
+            input: inputText,
+            system_instruction: systemMessages.isEmpty ? nil : systemMessages.joined(separator: "\n"),
+            store: storeInteractions,
+            generation_config: GenerationConfigDTO(
+                temperature: request.temperature,
+                // Keep output ceiling generous (>=2048) so reasoning/thinking tokens do not truncate final text
+                max_output_tokens: max(request.maxTokens, 2048)
+            )
+        )
+        urlRequest.httpBody = try JSONEncoder().encode(payload)
+
+        let (data, response) = try await URLSession.shared.data(for: urlRequest)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let detail = Self.extractErrorMessage(from: data) ?? "HTTP \(code)"
+            throw GlideError.modelUnavailable("Google Gemini (\(modelId)) error: \(detail)")
+        }
+
+        struct ContentItemDTO: Decodable {
+            let type: String?
+            let text: String?
+        }
+        struct StepDTO: Decodable {
+            let type: String?
+            let content: [ContentItemDTO]?
+        }
+        struct InteractionRespDTO: Decodable {
+            let id: String?
+            let status: String?
+            let steps: [StepDTO]?
+        }
+
+        let decoded = try JSONDecoder().decode(InteractionRespDTO.self, from: data)
+        let outputTexts: [String] = (decoded.steps ?? [])
+            .filter { $0.type == "model_output" }
+            .flatMap { $0.content ?? [] }
+            .compactMap { item in
+                if let text = item.text, !text.isEmpty { return text }
+                return nil
+            }
+        let combined = outputTexts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return InferenceResponse(
+            modelId: modelId,
+            content: combined,
+            latencyMs: GlideClock.monotonicMs() - start,
+            isLocal: false,
+            estimatedCostUSD: 0.001
+        )
+    }
+
+    private static func extractErrorMessage(from data: Data) -> String? {
+        struct ErrorWrapper: Decodable {
+            struct Inner: Decodable { let message: String? }
+            let error: Inner?
+        }
+        if let wrapped = try? JSONDecoder().decode(ErrorWrapper.self, from: data),
+           let msg = wrapped.error?.message, !msg.isEmpty {
+            return msg
+        }
+        if let raw = String(data: data, encoding: .utf8), !raw.isEmpty {
+            return String(raw.prefix(240))
+        }
+        return nil
+    }
+}
+
 public struct RoutingDecision: Sendable, Equatable {
     public let selectedModelId: String
     public let selectedTier: ModelTier
@@ -211,6 +370,7 @@ public actor ModelRouter {
     private var catalog: [ModelDescriptor]
     private var providers: [String: any InferenceProvider] = [:]
     private var loadedLocalModels: Set<String> = []
+    private var configuredCloudModelId: String = "gemini-helium"
     private var cloudBudgetLimitUSD: Double = 10.0
     private var cloudSpentUSD: Double = 0.0
     private var internetAvailable: Bool = true
@@ -234,6 +394,17 @@ public actor ModelRouter {
         routingMode
     }
 
+    public func setCloudModelId(_ modelId: String) {
+        let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            self.configuredCloudModelId = trimmed
+        }
+    }
+
+    public func currentCloudModelId() -> String {
+        configuredCloudModelId
+    }
+
     public func setInternetAvailable(_ available: Bool) {
         self.internetAvailable = available
     }
@@ -244,6 +415,14 @@ public actor ModelRouter {
 
     public func registerProvider(_ provider: any InferenceProvider) {
         providers[provider.providerId] = provider
+    }
+
+    public func unregisterProvider(providerId: String) {
+        providers.removeValue(forKey: providerId)
+    }
+
+    public func hasCloudProvider() -> Bool {
+        providers.values.contains(where: { !$0.isLocal })
     }
 
     public func setModelLoaded(_ modelId: String, loaded: Bool) {
@@ -311,6 +490,9 @@ public actor ModelRouter {
             throw GlideError.localOnlyViolation("Cloud Tier 4 inference rejected because Local-Only or Private mode is active.")
         }
 
+        let hasLocalProvider = providers.values.contains(where: { $0.isLocal })
+        let cloudProvider = providers.values.first(where: { !$0.isLocal })
+
         let wantCloud: Bool
         switch routingMode {
         case .localOnly:
@@ -320,23 +502,27 @@ public actor ModelRouter {
         case .localPreferred:
             wantCloud = false // Never silently switch from local to cloud
         case .hybrid:
-            wantCloud = !mustStayLocal && request.requiredTier == .tier4CloudAdvanced && internetAvailable && cloudSpentUSD < cloudBudgetLimitUSD
+            wantCloud = !mustStayLocal
+                && internetAvailable
+                && cloudSpentUSD < cloudBudgetLimitUSD
+                && cloudProvider != nil
+                && (request.requiredTier == .tier4CloudAdvanced || !hasLocalProvider)
         case .cloudPreferred, .maxPerformance:
             wantCloud = !mustStayLocal && internetAvailable && cloudSpentUSD < cloudBudgetLimitUSD
         }
 
         if wantCloud {
-            if let cloudProvider = providers.values.first(where: { !$0.isLocal }) {
+            if let cloudProvider {
                 return RoutingDecision(
-                    selectedModelId: "cloud-configured-default",
+                    selectedModelId: configuredCloudModelId,
                     selectedTier: .tier4CloudAdvanced,
                     useLocal: false,
                     providerId: cloudProvider.providerId,
-                    rationale: "Routed to authorized cloud provider under \(routingMode.rawValue) mode."
+                    rationale: "Routed to authorized cloud provider '\(cloudProvider.providerId)' (\(configuredCloudModelId)) under \(routingMode.rawValue) mode."
                 )
             }
             if routingMode == .cloudPreferred {
-                throw GlideError.modelUnavailable("No cloud provider configured; refusing silent fallback without explicit local route.")
+                throw GlideError.modelUnavailable("No cloud provider configured; add your Gemini API key in AI Models or switch to Local routing.")
             }
         }
 
@@ -385,6 +571,10 @@ public actor ModelRouter {
 
     public static func defaultCatalog() -> [ModelDescriptor] {
         [
+            ModelDescriptor(id: "gemini-helium", displayName: "Google Gemini Helium (Cloud Default)", family: "Gemini", tier: 4, runtime: "cloud_gemini", quantization: "cloud", downloadSizeMB: 0, estimatedMemoryMB: 0, contextLength: 1_048_576, capabilities: ["text", "reasoning", "planning", "tool_calling", "code", "multimodal"], license: "Google Gemini API Terms", commercialUseAllowed: true, requiresConfirmationToDownload: false, sourceRepository: "https://aistudio.google.com/apikey"),
+            ModelDescriptor(id: "gemini-4-neon", displayName: "Google Gemini 4 Neon (Frontier Fast)", family: "Gemini", tier: 4, runtime: "cloud_gemini", quantization: "cloud", downloadSizeMB: 0, estimatedMemoryMB: 0, contextLength: 1_048_576, capabilities: ["text", "reasoning", "planning", "tool_calling", "code", "multimodal"], license: "Google Gemini API Terms", commercialUseAllowed: true, requiresConfirmationToDownload: false, sourceRepository: "https://aistudio.google.com/apikey"),
+            ModelDescriptor(id: "gemini-4-carbon", displayName: "Google Gemini 4 Carbon (Frontier Deep Reasoning)", family: "Gemini", tier: 4, runtime: "cloud_gemini", quantization: "cloud", downloadSizeMB: 0, estimatedMemoryMB: 0, contextLength: 1_048_576, capabilities: ["text", "reasoning", "planning", "tool_calling", "code", "multimodal"], license: "Google Gemini API Terms", commercialUseAllowed: true, requiresConfirmationToDownload: false, sourceRepository: "https://aistudio.google.com/apikey"),
+            ModelDescriptor(id: "gemini-3.5-flash-lite", displayName: "Google Gemini 3.5 Flash-Lite (Ultra-Fast)", family: "Gemini", tier: 4, runtime: "cloud_gemini", quantization: "cloud", downloadSizeMB: 0, estimatedMemoryMB: 0, contextLength: 1_048_576, capabilities: ["text", "intent", "tool_calling"], license: "Google Gemini API Terms", commercialUseAllowed: true, requiresConfirmationToDownload: false, sourceRepository: "https://aistudio.google.com/apikey"),
             ModelDescriptor(id: "gemma-4-e2b-it-4bit-mlx", displayName: "Gemma 4 E2B Instruct (4-bit MLX)", family: "Gemma", tier: 1, runtime: "mlx", quantization: "4-bit", downloadSizeMB: 1520, estimatedMemoryMB: 2100, contextLength: 32768, capabilities: ["text", "intent", "tool_calling"], license: "Gemma Terms of Use", commercialUseAllowed: true, requiresConfirmationToDownload: true, sourceRepository: "mlx-community/gemma-4-e2b-it-4bit"),
             ModelDescriptor(id: "gemma-4-e4b-it-4bit-mlx", displayName: "Gemma 4 E4B Instruct (4-bit MLX)", family: "Gemma", tier: 1, runtime: "mlx", quantization: "4-bit", downloadSizeMB: 2800, estimatedMemoryMB: 3600, contextLength: 32768, capabilities: ["text", "intent", "reasoning", "tool_calling"], license: "Gemma Terms of Use", commercialUseAllowed: true, requiresConfirmationToDownload: true, sourceRepository: "mlx-community/gemma-4-e4b-it-4bit"),
             ModelDescriptor(id: "qwen-3.5-9b-instruct-4bit-mlx", displayName: "Qwen 3.5 9B Instruct (4-bit MLX)", family: "Qwen", tier: 2, runtime: "mlx", quantization: "4-bit", downloadSizeMB: 5500, estimatedMemoryMB: 6800, contextLength: 65536, capabilities: ["text", "reasoning", "planning", "tool_calling", "code"], license: "Apache-2.0", commercialUseAllowed: true, requiresConfirmationToDownload: true, sourceRepository: "mlx-community/Qwen3.5-9B-Instruct-4bit"),

@@ -49,6 +49,16 @@ Glide requests least-privilege permissions explicitly during onboarding:
 
 ---
 
+## Google Gemini Cloud AI Setup (Optional)
+
+Glide integrates directly with the official Google Gemini Interactions API (`POST https://generativelanguage.googleapis.com/v1/interactions`):
+1. Open [Google AI Studio API Keys](https://aistudio.google.com/apikey) and sign in with your Google account (AI Studio automatically creates a project and API key for new users, or click **Create API key**).
+2. Open **Glide → Expand Dashboard → AI Models**.
+3. Under **Google Gemini (Cloud AI)**, choose your preferred Gemini model (`gemini-helium` recommended default, `gemini-4-neon`, `gemini-4-carbon`, or `gemini-3.5-flash-lite`), paste your API key, and click **Save & Enable Gemini** (stored securely in macOS Keychain, never SQLite).
+4. Click **Test Gemini** to verify live connectivity. Switch **Routing Policy** to `Local Only` or **Operating Mode** to `Private` at any time to block all external cloud requests.
+
+---
+
 ## Local AI Model Setup (Optional, Zero Cloud Dependency)
 
 Glide connects to any local OpenAI-compatible inference server (`SwiftLM` for native Apple Silicon MLX, `llama-server` from `llama.cpp`, or `Ollama`) without requiring cloud keys:

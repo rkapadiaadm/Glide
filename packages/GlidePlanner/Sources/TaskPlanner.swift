@@ -421,12 +421,13 @@ public actor TaskPlanner {
             )
         }
 
-        // Priority 3: Route through AI Model Router for structured JSON multi-step tool planning
-        if let router = modelRouter {
+        // Priority 3: Route through AI Model Router for structured JSON multi-step tool planning (skip in pure Ask mode)
+        if mode != .ask, let router = modelRouter {
             let safeObjective = String(objective.prefix(16_000))
             let systemPrompt = """
-            You are Glide's Task Planner. Convert the user's request into a JSON object:
+            You are Glide's Task Planner. If the user is requesting desktop actions, convert the request into a JSON object:
             {"steps":[{"id":"s1","title":"...","action_type":"file.create_folder|document.write|spreadsheet.write|reminders.create|calendar.create_event|local.calculate|browser.open_url","target_app":"Finder","target_resource":"...","parameters":{},"depends_on":[]}]}
+            If the user is asking a general question that requires no computer actions, return {"steps":[]}.
             Never emit raw shell commands. Return valid JSON only.
             """
             let req = InferenceRequest(
