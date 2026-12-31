@@ -10,6 +10,7 @@ public enum DeterministicIntent: Sendable, Equatable {
     case switchMode(OperatingMode)
     case openApplication(appName: String)
     case switchApplication(appName: String)
+    case quitApplication(appName: String)
     case openWebsite(url: String)
     case createFolder(path: String)
     case renameFile(sourcePath: String, newName: String)
@@ -44,12 +45,17 @@ public struct IntentMatch: Sendable, Equatable {
 /// with zero LLM calls (Section 6 & 8A).
 public struct DeterministicIntentEngine: Sendable {
     private let appAliases: [String: String]
+    private let websiteAliases: [String: String]
 
     public init(customAliases: [String: String] = [:]) {
         var defaults: [String: String] = [
             "safari": "Safari",
             "chrome": "Google Chrome",
             "google chrome": "Google Chrome",
+            "firefox": "Firefox",
+            "arc": "Arc",
+            "brave": "Brave Browser",
+            "edge": "Microsoft Edge",
             "finder": "Finder",
             "settings": "System Settings",
             "system settings": "System Settings",
@@ -58,6 +64,25 @@ public struct DeterministicIntentEngine: Sendable {
             "reminders": "Reminders",
             "notes": "Notes",
             "mail": "Mail",
+            "messages": "Messages",
+            "imessage": "Messages",
+            "facetime": "FaceTime",
+            "photos": "Photos",
+            "music": "Music",
+            "apple music": "Music",
+            "spotify": "Spotify",
+            "calculator": "Calculator",
+            "clock": "Clock",
+            "weather": "Weather",
+            "maps": "Maps",
+            "apple maps": "Maps",
+            "app store": "App Store",
+            "activity monitor": "Activity Monitor",
+            "voice memos": "Voice Memos",
+            "freeform": "Freeform",
+            "pages": "Pages",
+            "numbers": "Numbers",
+            "keynote": "Keynote",
             "textedit": "TextEdit",
             "text edit": "TextEdit",
             "preview": "Preview",
@@ -65,6 +90,15 @@ public struct DeterministicIntentEngine: Sendable {
             "vscode": "Visual Studio Code",
             "vs code": "Visual Studio Code",
             "code": "Visual Studio Code",
+            "cursor": "Cursor",
+            "xcode": "Xcode",
+            "slack": "Slack",
+            "discord": "Discord",
+            "zoom": "zoom.us",
+            "notion": "Notion",
+            "figma": "Figma",
+            "whatsapp": "WhatsApp",
+            "telegram": "Telegram",
             "excel": "Microsoft Excel",
             "word": "Microsoft Word",
             "powerpoint": "Microsoft PowerPoint",
@@ -76,18 +110,39 @@ public struct DeterministicIntentEngine: Sendable {
             "final cut": "Final Cut Pro",
             "obs": "OBS Studio",
             "terminal": "Terminal",
+            "iterm": "iTerm",
+            "warp": "Warp",
         ]
         for (k, v) in customAliases {
             defaults[k.lowercased()] = v
         }
         self.appAliases = defaults
+        self.websiteAliases = [
+            "youtube": "https://www.youtube.com",
+            "google": "https://www.google.com",
+            "gmail": "https://mail.google.com",
+            "github": "https://github.com",
+            "netflix": "https://www.netflix.com",
+            "reddit": "https://www.reddit.com",
+            "x": "https://x.com",
+            "twitter": "https://x.com",
+            "linkedin": "https://www.linkedin.com",
+            "amazon": "https://www.amazon.com",
+            "wikipedia": "https://www.wikipedia.org",
+            "chatgpt": "https://chatgpt.com",
+            "google maps": "https://maps.google.com",
+            "google drive": "https://drive.google.com",
+            "google docs": "https://docs.google.com",
+            "google sheets": "https://sheets.google.com",
+        ]
     }
 
     public func recognize(_ rawInput: String, trust: ContentTrust = .userDirect) -> IntentMatch? {
         let start = GlideClock.monotonicMs()
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let cleaned = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
+        let baseCleaned = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
+        let cleaned = stripPolitenessPrefixes(baseCleaned)
         let lower = cleaned.lowercased()
 
         func finish(_ intent: DeterministicIntent, confidence: Double = 0.99, action: GlideAction? = nil) -> IntentMatch {
@@ -346,11 +401,73 @@ public struct DeterministicIntentEngine: Sendable {
             }
         }
 
-        // 10. Open website or application
-        if lower.hasPrefix("open ") || lower.hasPrefix("launch ") || lower.hasPrefix("go to ") || lower.hasPrefix("switch to ") {
+        // 10. Web search (after file-search "search for X in Y" above)
+        let webSearchPrefixes = [
+            "search youtube for ",
+            "search google for ",
+            "search the web for ",
+            "google ",
+            "look up ",
+            "search for ",
+        ]
+        if let matchedPrefix = webSearchPrefixes.first(where: { lower.hasPrefix($0) }) {
+            let query = String(cleaned.dropFirst(matchedPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !query.isEmpty {
+                let encoded = Self.urlQueryEncode(query)
+                let url = matchedPrefix == "search youtube for "
+                    ? "https://www.youtube.com/results?search_query=\(encoded)"
+                    : "https://www.google.com/search?q=\(encoded)"
+                return finish(.openWebsite(url: url), action: GlideAction(
+                    type: "app.open_url",
+                    targetApp: nil,
+                    targetResource: url,
+                    parameters: ["url": url],
+                    preferredPathways: [.nativeAPI, .deterministicLocal],
+                    trust: trust
+                ))
+            }
+        }
+
+        // 11. Quit / close application
+        if lower.hasPrefix("quit ") || lower.hasPrefix("close ") {
+            let rawTarget = extractAfterPrefix(cleaned, prefixes: ["quit ", "close "])
+            let targetLower = rawTarget.lowercased()
+            let nonAppWords = ["window", "tab", "file", "document", "this", "it"]
+            if !rawTarget.isEmpty,
+               !targetLower.contains(" and "),
+               !targetLower.contains(" then "),
+               !nonAppWords.contains(where: { targetLower == $0 || targetLower.hasSuffix(" \($0)") }) {
+                let normalized = stripTargetDecorators(rawTarget).cleaned
+                let normLower = normalized.lowercased()
+                let resolved = appAliases[normLower] ?? Self.genericAppName(from: normalized)
+                if let resolved {
+                    return finish(.quitApplication(appName: resolved), action: GlideAction(
+                        type: "app.quit",
+                        targetApp: resolved,
+                        parameters: ["app_name": resolved],
+                        preferredPathways: [.nativeAPI, .deterministicLocal],
+                        trust: trust
+                    ))
+                }
+            }
+        }
+
+        // 12. Open website, folder, or application
+        let openPrefixes = ["open up ", "open ", "launch ", "start ", "go to ", "switch to "]
+        if openPrefixes.contains(where: { lower.hasPrefix($0) }) {
             let isSwitch = lower.hasPrefix("switch to ")
-            let target = extractAfterPrefix(cleaned, prefixes: ["open ", "launch ", "go to ", "switch to "])
+            let rawTarget = extractAfterPrefix(cleaned, prefixes: openPrefixes)
+            let rawTargetLower = rawTarget.lowercased()
+
+            // Defer compound multi-step commands to the planner / LLM
+            if rawTargetLower.contains(" and ") || rawTargetLower.contains(" then ") {
+                return nil
+            }
+
+            let stripped = stripTargetDecorators(rawTarget)
+            let target = stripped.cleaned
             let targetLower = target.lowercased()
+            guard !target.isEmpty else { return nil }
 
             // Check website URL or domain first
             if targetLower.hasPrefix("http://") || targetLower.hasPrefix("https://") ||
@@ -359,15 +476,40 @@ public struct DeterministicIntentEngine: Sendable {
                     ? target
                     : "https://\(target)"
                 return finish(.openWebsite(url: normalizedURL), action: GlideAction(
-                    type: "browser.open_url",
-                    targetApp: "Safari",
+                    type: "app.open_url",
+                    targetApp: nil,
                     targetResource: normalizedURL,
                     parameters: ["url": normalizedURL],
-                    preferredPathways: [.nativeAPI, .deterministicLocal, .browserDOM],
+                    preferredPathways: [.nativeAPI, .deterministicLocal],
                     trust: trust
                 ))
             }
 
+            // Check named website aliases (e.g. "open youtube", "go to github")
+            if !stripped.explicitApp, let siteURL = websiteAliases[targetLower] {
+                return finish(.openWebsite(url: siteURL), action: GlideAction(
+                    type: "app.open_url",
+                    targetApp: nil,
+                    targetResource: siteURL,
+                    parameters: ["url": siteURL],
+                    preferredPathways: [.nativeAPI, .deterministicLocal],
+                    trust: trust
+                ))
+            }
+
+            // Check well-known user folder aliases (e.g. "open downloads", "open desktop")
+            if !stripped.explicitApp, let folderURL = Self.resolveFolderAlias(targetLower, explicitFolder: stripped.explicitFolder) {
+                return finish(.openWebsite(url: folderURL), action: GlideAction(
+                    type: "app.open_url",
+                    targetApp: "Finder",
+                    targetResource: folderURL,
+                    parameters: ["url": folderURL],
+                    preferredPathways: [.nativeAPI, .deterministicLocal],
+                    trust: trust
+                ))
+            }
+
+            // Known application alias
             if let canonicalApp = appAliases[targetLower] {
                 let intent: DeterministicIntent = isSwitch ? .switchApplication(appName: canonicalApp) : .openApplication(appName: canonicalApp)
                 return finish(intent, action: GlideAction(
@@ -378,9 +520,122 @@ public struct DeterministicIntentEngine: Sendable {
                     trust: trust
                 ))
             }
+
+            // Generic app fallback: any 1-4 word app name not looking like a path/file/folder
+            if !stripped.explicitFolder, let appName = Self.genericAppName(from: target) {
+                let intent: DeterministicIntent = isSwitch ? .switchApplication(appName: appName) : .openApplication(appName: appName)
+                return finish(intent, confidence: 0.90, action: GlideAction(
+                    type: isSwitch ? "app.switch" : "app.open",
+                    targetApp: appName,
+                    parameters: ["app_name": appName],
+                    preferredPathways: [.nativeAPI, .deterministicLocal],
+                    trust: trust
+                ))
+            }
         }
 
         return nil
+    }
+
+    private func stripPolitenessPrefixes(_ text: String) -> String {
+        var current = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = [
+            "hey glide, ", "hey glide ", "glide, ", "glide ",
+            "could you please ", "can you please ", "would you please ",
+            "could you ", "can you ", "would you ", "please ",
+        ]
+        var changed = true
+        while changed {
+            changed = false
+            let lower = current.lowercased()
+            for prefix in prefixes where lower.hasPrefix(prefix) {
+                let remainder = String(current.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !remainder.isEmpty {
+                    current = remainder
+                    changed = true
+                    break
+                }
+            }
+        }
+        return current
+    }
+
+    private func stripTargetDecorators(_ raw: String) -> (cleaned: String, explicitApp: Bool, explicitFolder: Bool) {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var explicitApp = false
+        var explicitFolder = false
+        let leading = ["the ", "my "]
+        for p in leading where s.lowercased().hasPrefix(p) {
+            s = String(s.dropFirst(p.count)).trimmingCharacters(in: .whitespaces)
+        }
+        let lower = s.lowercased()
+        if lower.hasSuffix(" application") {
+            s = String(s.dropLast(" application".count)).trimmingCharacters(in: .whitespaces)
+            explicitApp = true
+        } else if lower.hasSuffix(" app") {
+            s = String(s.dropLast(" app".count)).trimmingCharacters(in: .whitespaces)
+            explicitApp = true
+        } else if lower.hasSuffix(" folder") {
+            s = String(s.dropLast(" folder".count)).trimmingCharacters(in: .whitespaces)
+            explicitFolder = true
+        } else if lower.hasSuffix(" website") {
+            s = String(s.dropLast(" website".count)).trimmingCharacters(in: .whitespaces)
+        } else if lower.hasSuffix(" site") {
+            s = String(s.dropLast(" site".count)).trimmingCharacters(in: .whitespaces)
+        }
+        return (s, explicitApp, explicitFolder)
+    }
+
+    private static func resolveFolderAlias(_ lower: String, explicitFolder: Bool) -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        switch lower {
+        case "downloads":
+            return home.appendingPathComponent("Downloads").absoluteString
+        case "documents":
+            return home.appendingPathComponent("Documents").absoluteString
+        case "desktop":
+            return home.appendingPathComponent("Desktop").absoluteString
+        case "applications":
+            return URL(fileURLWithPath: "/Applications").absoluteString
+        case "home":
+            return home.absoluteString
+        case "pictures":
+            return home.appendingPathComponent("Pictures").absoluteString
+        case "movies":
+            return home.appendingPathComponent("Movies").absoluteString
+        case "music" where explicitFolder:
+            return home.appendingPathComponent("Music").absoluteString
+        default:
+            return nil
+        }
+    }
+
+    private static func genericAppName(from target: String) -> String? {
+        let lower = target.lowercased()
+        guard !target.isEmpty,
+              !target.contains("/"),
+              !target.contains("."),
+              !lower.contains(" and "),
+              !lower.contains(" then ") else { return nil }
+        let words = target.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !words.isEmpty && words.count <= 4 else { return nil }
+        let blockedWords: Set<String> = ["file", "files", "folder", "folders", "window", "tab", "link", "url", "document", "page"]
+        if words.contains(where: { blockedWords.contains($0.lowercased()) }) {
+            return nil
+        }
+        let formatted = words.map { word -> String in
+            if word.contains(where: { $0.isUppercase }) {
+                return word
+            }
+            return word.prefix(1).uppercased() + word.dropFirst()
+        }
+        return formatted.joined(separator: " ")
+    }
+
+    private static func urlQueryEncode(_ query: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=#?")
+        return query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
     }
 
     private func parseModeSwitch(_ lower: String) -> OperatingMode? {

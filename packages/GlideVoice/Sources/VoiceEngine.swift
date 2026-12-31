@@ -5,6 +5,76 @@ import AVFoundation
 import Speech
 #endif
 
+/// Detects the end of a spoken utterance from a stream of live partial transcripts.
+///
+/// Apple's `SFSpeechAudioBufferRecognitionRequest` streaming from a live microphone never reports
+/// `isFinal == true` until `endAudio()` is called (or ~1 minute passes), so a transcript that stops
+/// changing for `silenceTimeout` seconds is treated as the final command. Cross-platform and deterministic
+/// (time is injected), so it is unit-tested on Linux CI.
+public struct SpeechEndpointDetector: Sendable {
+    public enum Event: Equatable, Sendable {
+        case none
+        case partial(String)
+        case final(String)
+        case noSpeech
+    }
+
+    public let silenceTimeout: Double
+    public let noSpeechTimeout: Double
+    public private(set) var transcript: String = ""
+    public private(set) var delivered: Bool = false
+    private let startedAt: Double
+    private var lastChangeAt: Double
+
+    public init(startedAt: Double, silenceTimeout: Double = 1.2, noSpeechTimeout: Double = 8.0) {
+        self.startedAt = startedAt
+        self.lastChangeAt = startedAt
+        self.silenceTimeout = silenceTimeout
+        self.noSpeechTimeout = noSpeechTimeout
+    }
+
+    /// Ingests a recognizer callback (`isFinal` is honored immediately when the recognizer provides it).
+    public mutating func ingest(text: String, isFinal: Bool, at now: Double) -> Event {
+        guard !delivered else { return .none }
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleaned.isEmpty, cleaned != transcript {
+            transcript = cleaned
+            lastChangeAt = now
+        }
+        if isFinal {
+            return finish()
+        }
+        return cleaned.isEmpty ? .none : .partial(transcript)
+    }
+
+    /// Periodic check: finalizes after trailing silence, or reports that nothing was heard.
+    public mutating func tick(at now: Double) -> Event {
+        guard !delivered else { return .none }
+        if transcript.isEmpty {
+            if now - startedAt >= noSpeechTimeout {
+                delivered = true
+                return .noSpeech
+            }
+            return .none
+        }
+        if now - lastChangeAt >= silenceTimeout {
+            return finish()
+        }
+        return .none
+    }
+
+    /// The recognizer stopped (error or end of audio): deliver whatever was heard.
+    public mutating func recognizerEnded() -> Event {
+        guard !delivered else { return .none }
+        return finish()
+    }
+
+    private mutating func finish() -> Event {
+        delivered = true
+        return transcript.isEmpty ? .noSpeech : .final(transcript)
+    }
+}
+
 /// All 9 visual and lifecycle states for Compact Voice Mode (Section 19B).
 public enum VoiceAssistantState: String, Codable, CaseIterable, Sendable {
     case idle
@@ -333,11 +403,15 @@ public final class MacOSVoiceIO: NSObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var tapInstalled: Bool = false
     private var sessionGeneration: UInt64 = 0
+    private var endpoint: SpeechEndpointDetector?
+    private var endpointTicker: Task<Void, Never>?
     private let vad = VoiceActivityDetector()
 
     public override init() {
         super.init()
     }
+
+    public var isSpeaking: Bool { synthesizer.isSpeaking }
 
     public func speak(_ text: String, rate: Float = 0.52, locale: String = "en-US") {
         if synthesizer.isSpeaking {
@@ -353,9 +427,15 @@ public final class MacOSVoiceIO: NSObject {
         synthesizer.stopSpeaking(at: .immediate)
     }
 
+    /// Starts on-device listening. `onPartial(text, isFinal, level)` streams live transcripts and audio levels;
+    /// `isFinal == true` is delivered exactly once when the user stops speaking (trailing silence), after which
+    /// the microphone session is stopped automatically. `onNoSpeech` fires if nothing intelligible was heard.
     public func startListening(
         locale: String = "en-US",
-        onPartial: @escaping @Sendable (String, Bool, Float) -> Void
+        silenceTimeout: Double = 1.2,
+        noSpeechTimeout: Double = 8.0,
+        onPartial: @escaping @Sendable (String, Bool, Float) -> Void,
+        onNoSpeech: @escaping @Sendable (String) -> Void
     ) async throws {
         stopListening()
         sessionGeneration &+= 1
@@ -426,18 +506,85 @@ public final class MacOSVoiceIO: NSObject {
 
         self.audioEngine = engine
         self.recognitionRequest = request
+        self.endpoint = SpeechEndpointDetector(
+            startedAt: ProcessInfo.processInfo.systemUptime,
+            silenceTimeout: silenceTimeout,
+            noSpeechTimeout: noSpeechTimeout
+        )
         self.recognitionTask = NonisolatedSpeechBridge.startRecognitionTask(
             recognizer: recognizer,
             request: request
-        ) { text, isFinal, _ in
-            if !text.isEmpty || isFinal {
-                onPartial(text, isFinal, 0.5)
+        ) { text, isFinal, errorText in
+            Task { @MainActor [weak self] in
+                self?.handleRecognition(
+                    text: text,
+                    isFinal: isFinal,
+                    errorText: errorText,
+                    generation: myGeneration,
+                    onPartial: onPartial,
+                    onNoSpeech: onNoSpeech
+                )
             }
+        }
+
+        // Trailing-silence endpointing loop (live buffer recognition never sets isFinal on its own)
+        self.endpointTicker = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, self.sessionGeneration == myGeneration, var detector = self.endpoint else { return }
+                let event = detector.tick(at: ProcessInfo.processInfo.systemUptime)
+                self.endpoint = detector
+                if event != .none {
+                    self.dispatch(event, onPartial: onPartial, onNoSpeech: onNoSpeech)
+                    return
+                }
+            }
+        }
+    }
+
+    private func handleRecognition(
+        text: String,
+        isFinal: Bool,
+        errorText: String?,
+        generation: UInt64,
+        onPartial: @escaping @Sendable (String, Bool, Float) -> Void,
+        onNoSpeech: @escaping @Sendable (String) -> Void
+    ) {
+        guard generation == sessionGeneration, var detector = endpoint else { return }
+        let event: SpeechEndpointDetector.Event
+        if errorText != nil {
+            event = detector.recognizerEnded()
+        } else {
+            event = detector.ingest(text: text, isFinal: isFinal, at: ProcessInfo.processInfo.systemUptime)
+        }
+        endpoint = detector
+        dispatch(event, onPartial: onPartial, onNoSpeech: onNoSpeech)
+    }
+
+    private func dispatch(
+        _ event: SpeechEndpointDetector.Event,
+        onPartial: @escaping @Sendable (String, Bool, Float) -> Void,
+        onNoSpeech: @escaping @Sendable (String) -> Void
+    ) {
+        switch event {
+        case .none:
+            return
+        case let .partial(text):
+            onPartial(text, false, 0.5)
+        case let .final(text):
+            stopListening()
+            onPartial(text, true, 0.5)
+        case .noSpeech:
+            stopListening()
+            onNoSpeech("I didn't catch that — click the mic and try again.")
         }
     }
 
     public func stopListening() {
         sessionGeneration &+= 1
+        endpointTicker?.cancel()
+        endpointTicker = nil
+        endpoint = nil
         if let engine = audioEngine {
             if tapInstalled {
                 engine.inputNode.removeTap(onBus: 0)

@@ -92,6 +92,15 @@ public final class GlideAppViewModel: ObservableObject {
     @Published public var launchAtLoginEnabled: Bool = false
     @Published public var activeTaskTitle: String = "Ready"
     @Published public var statusMessage: String = "Think it. Say it. Done."
+    @Published public var lastResponse: String = ""
+    @Published public var showGlideCursor: Bool = true {
+        didSet {
+            UserDefaults.standard.set(showGlideCursor, forKey: "glide.showCursor")
+            if !showGlideCursor {
+                GlideCursorController.shared.hideImmediately()
+            }
+        }
+    }
     @Published public var isPaused: Bool = false
     @Published public var isExpanded: Bool = false
     @Published public var isMicrophoneMuted: Bool = true
@@ -136,12 +145,27 @@ public final class GlideAppViewModel: ObservableObject {
     private var runtime: GlideRuntime?
     private let voiceIO = MacOSVoiceIO()
     private let screenProvider = MacOSScreenCaptureProvider()
+    private var resumeListeningAfterCommand: Bool = false
     public let emergencyStop = EmergencyStopController()
 
     public init() {
         self.hardware = HardwareDetector().detect()
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+        if let savedCursorPref = UserDefaults.standard.object(forKey: "glide.showCursor") as? Bool {
+            self.showGlideCursor = savedCursorPref
+        }
         Task { await bootstrapRuntime() }
+    }
+
+    private nonisolated static func makeCursorLifecycleObserver(
+        for viewModel: GlideAppViewModel
+    ) -> ExecutionEngine.LifecycleObserver {
+        return { action, phase, result in
+            Task { @MainActor [weak viewModel] in
+                guard let vm = viewModel, vm.showGlideCursor else { return }
+                GlideCursorController.shared.handleActionEvent(action: action, phase: phase, result: result)
+            }
+        }
     }
 
     public func bootstrapRuntime() async {
@@ -155,6 +179,7 @@ public final class GlideAppViewModel: ObservableObject {
         do {
             let rt = try await GlideRuntime(databasePath: dbPath, browserBridgePath: bridgePath, pimDirectory: pimDir)
             self.runtime = rt
+            await rt.executor.setLifecycleObserver(Self.makeCursorLifecycleObserver(for: self))
             await rt.authorizeFolder("\(home)/Downloads")
             await rt.authorizeFolder("\(home)/Documents")
             await rt.authorizeFolder(NSTemporaryDirectory())
@@ -256,9 +281,11 @@ public final class GlideAppViewModel: ObservableObject {
                 }
             }
             statusMessage = "\(outcome.summary) (\(String(format: "%.1f", outcome.latencyMs)) ms)"
+            lastResponse = outcome.summary
             recentSummaries.insert(statusMessage, at: 0)
             if recentSummaries.count > 25 { recentSummaries.removeLast() }
             await refreshLiveDashboards()
+            resumeContinuousListeningIfNeeded()
         }
     }
 
@@ -270,9 +297,11 @@ public final class GlideAppViewModel: ObservableObject {
             guard let rt = runtime else { return }
             let outcome = await rt.confirmAndExecute(actionId: action.id)
             statusMessage = outcome.summary
+            lastResponse = outcome.summary
             voiceState = outcome.status == "completed" ? .completed : .error
             recentSummaries.insert(outcome.summary, at: 0)
             await refreshLiveDashboards()
+            resumeContinuousListeningIfNeeded()
         }
     }
 
@@ -293,6 +322,7 @@ public final class GlideAppViewModel: ObservableObject {
             do {
                 let msg = try await rt.executor.undoLastOperation()
                 statusMessage = msg
+                lastResponse = msg
                 recentSummaries.insert(msg, at: 0)
                 await refreshLiveDashboards()
             } catch {
@@ -306,50 +336,87 @@ public final class GlideAppViewModel: ObservableObject {
             statusMessage = "Keyboard-Only mode is enabled in Voice settings."
             return
         }
-        isMicrophoneMuted.toggle()
         if isMicrophoneMuted {
+            startVoiceCapture()
+        } else {
+            resumeListeningAfterCommand = false
             voiceIO.stopListening()
+            isMicrophoneMuted = true
             voiceState = .idle
             waveformLevel = 0.15
             statusMessage = "Microphone muted."
-        } else {
-            voiceState = .listening
-            statusMessage = "Listening… speak a command (or click mic again to mute)."
-            let locale = voiceConfig.localeIdentifier
-            let continuous = voiceConfig.continuousConversationMode
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                do {
-                    try await self.voiceIO.startListening(locale: locale) { [weak self] text, isFinal, rms in
+        }
+    }
+
+    /// Starts a single endpointed voice utterance: live partial transcripts stream into the command field and
+    /// the final transcript is submitted automatically ~1.2 s after the user stops speaking.
+    private func startVoiceCapture() {
+        voiceIO.stopSpeakingImmediately()
+        isMicrophoneMuted = false
+        voiceState = .listening
+        statusMessage = "Listening… speak a command (Glide runs it when you pause)."
+        let locale = voiceConfig.localeIdentifier
+        resumeListeningAfterCommand = voiceConfig.continuousConversationMode
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.voiceIO.startListening(
+                    locale: locale,
+                    onPartial: { [weak self] text, isFinal, rms in
                         Task { @MainActor [weak self] in
                             guard let self, !self.isMicrophoneMuted else { return }
                             self.waveformLevel = min(1.0, max(0.2, CGFloat(rms) * 8.0))
-                            if !text.isEmpty {
-                                self.commandInput = text
-                                if isFinal {
-                                    if !continuous {
-                                        self.voiceIO.stopListening()
-                                        self.isMicrophoneMuted = true
-                                        self.waveformLevel = 0.15
-                                    }
-                                    self.submitCommand()
-                                }
+                            guard !text.isEmpty else { return }
+                            self.commandInput = text
+                            if isFinal {
+                                self.isMicrophoneMuted = true
+                                self.waveformLevel = 0.15
+                                self.statusMessage = "Heard: “\(text)”"
+                                self.submitCommand()
                             }
                         }
+                    },
+                    onNoSpeech: { [weak self] message in
+                        Task { @MainActor [weak self] in
+                            guard let self, !self.isMicrophoneMuted else { return }
+                            self.isMicrophoneMuted = true
+                            self.resumeListeningAfterCommand = false
+                            self.waveformLevel = 0.15
+                            self.voiceState = .idle
+                            self.statusMessage = message
+                        }
                     }
-                } catch {
-                    self.voiceIO.stopListening()
-                    self.isMicrophoneMuted = true
-                    self.waveformLevel = 0.15
-                    self.voiceState = .error
-                    self.statusMessage = error.localizedDescription
-                }
+                )
+            } catch {
+                self.voiceIO.stopListening()
+                self.isMicrophoneMuted = true
+                self.resumeListeningAfterCommand = false
+                self.waveformLevel = 0.15
+                self.voiceState = .error
+                self.statusMessage = error.localizedDescription
             }
+        }
+    }
+
+    /// In Continuous Conversation mode, re-opens the microphone once Glide finishes speaking its reply.
+    private func resumeContinuousListeningIfNeeded() {
+        guard resumeListeningAfterCommand, isMicrophoneMuted, !voiceConfig.keyboardOnlyMode else { return }
+        Task { @MainActor [weak self] in
+            var waitedMs = 0
+            while let self, self.voiceIO.isSpeaking, waitedMs < 30_000 {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                waitedMs += 200
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self, self.resumeListeningAfterCommand, self.isMicrophoneMuted else { return }
+            self.startVoiceCapture()
         }
     }
 
     public func triggerEmergencyStop() {
         let stopMs = emergencyStop.trigger(reason: "UI Stop button")
+        resumeListeningAfterCommand = false
+        GlideCursorController.shared.hideImmediately()
         voiceIO.stopSpeakingImmediately()
         voiceIO.stopListening()
         isMicrophoneMuted = true
@@ -728,6 +795,31 @@ public struct GlideBrandEmblemView: View {
     }
 }
 
+/// AppKit-backed drag handle so borderless SwiftUI NSPanels can be dragged smoothly from
+/// the grip icon, emblem, or background without interfering with TextField or buttons.
+private struct GlideWindowDragHandle: NSViewRepresentable {
+    final class DragNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .openHand)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+
+    func makeNSView(context: Context) -> DragNSView {
+        let view = DragNSView()
+        view.wantsLayer = false
+        return view
+    }
+
+    func updateNSView(_ nsView: DragNSView, context: Context) {}
+}
+
 /// Compact Floating Command Bar positioned near top-center of the screen (Section 19A).
 public struct FloatingCommandBarView: View {
     @ObservedObject var viewModel: GlideAppViewModel
@@ -740,9 +832,18 @@ public struct FloatingCommandBarView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.glideSoftWhite.opacity(0.45))
+                    .frame(width: 18, height: 28)
+                    .overlay(GlideWindowDragHandle())
+                    .help("Drag to move Glide")
+
                 GlideBrandEmblemView(size: 32)
+                    .overlay(GlideWindowDragHandle())
+                    .help("Drag to move Glide")
 
                 TextField("Ask or command Glide…", text: $viewModel.commandInput)
                     .textFieldStyle(.plain)
@@ -831,6 +932,32 @@ public struct FloatingCommandBarView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
 
+            if !viewModel.lastResponse.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    ScrollView {
+                        Text(viewModel.lastResponse)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundColor(.glideSoftWhite.opacity(0.92))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 180)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Button(action: { viewModel.lastResponse = "" }) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(.glideSoftWhite.opacity(0.5))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss reply")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.glideGraphite.opacity(0.9))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+
             HStack {
                 Text(viewModel.statusMessage)
                     .font(.caption)
@@ -849,11 +976,18 @@ public struct FloatingCommandBarView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .frame(minWidth: 580, maxWidth: 680)
-        .background(Color.glideMidnight.opacity(0.95))
+        .frame(width: 640)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            ZStack {
+                Color.glideMidnight.opacity(0.95)
+                GlideWindowDragHandle()
+            }
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 18)
                 .stroke(LinearGradient(colors: [.glideElectricBlue.opacity(0.6), .glideCyan.opacity(0.4)], startPoint: .leading, endPoint: .trailing), lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 10)
@@ -1349,6 +1483,8 @@ public struct GlideMainDashboardView: View {
                     get: { viewModel.launchAtLoginEnabled },
                     set: { viewModel.toggleLaunchAtLogin($0) }
                 ))
+
+                Toggle("Show Glide Cursor", isOn: $viewModel.showGlideCursor)
             }
 
             VStack(alignment: .leading, spacing: 8) {

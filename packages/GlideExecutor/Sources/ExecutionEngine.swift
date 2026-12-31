@@ -37,10 +37,20 @@ public actor ResourceLockManager {
     }
 }
 
+/// Lifecycle phases emitted by ExecutionEngine so UI overlays (such as the Glide Cursor)
+/// can visualize live actions without coupling core execution to AppKit/SwiftUI.
+public enum ActionLifecyclePhase: String, Sendable, Equatable {
+    case starting
+    case succeeded
+    case failed
+}
+
 /// Performance-First 6-Tier Execution Engine separating AI planning from OS execution,
 /// enforcing SecurityPolicyEngine, EmergencyStopController, ResourceLockManager,
 /// post-action verification, audit logging, and reversible undo rollback.
 public actor ExecutionEngine {
+    public typealias LifecycleObserver = @Sendable (GlideAction, ActionLifecyclePhase, ActionResult?) -> Void
+
     private let policyEngine: SecurityPolicyEngine
     private let emergencyStop: EmergencyStopController
     private let connectors: ConnectorRegistry
@@ -54,6 +64,7 @@ public actor ExecutionEngine {
     private let checkpointStore: TaskCheckpointStore
     private let locks: ResourceLockManager
     private let monitor: PerformanceMonitor
+    private var lifecycleObserver: LifecycleObserver?
 
     public init(
         policyEngine: SecurityPolicyEngine,
@@ -83,6 +94,11 @@ public actor ExecutionEngine {
         self.checkpointStore = checkpointStore
         self.locks = locks
         self.monitor = monitor
+    }
+
+    /// Registers an optional observer invoked on action start, success, and failure.
+    public func setLifecycleObserver(_ observer: LifecycleObserver?) {
+        self.lifecycleObserver = observer
     }
 
     /// Executes a single typed action through the full security -> execution -> verification -> journal pipeline.
@@ -116,12 +132,22 @@ public actor ExecutionEngine {
 
         // 2. Resource lock key: serialize competing file/app operations, parallelize independent ones
         let lockKey = action.targetResource ?? action.targetApp ?? "global:\(action.type)"
+        let observer = self.lifecycleObserver
+        observer?(action, .starting, nil)
 
-        let result: ActionResult = try await locks.withLock(resource: lockKey) {
-            try self.emergencyStop.ensureNotStopped()
-            try Task.checkCancellation()
-            return try await self.dispatchWithFallback(action: action, retryBudget: 2)
+        let result: ActionResult
+        do {
+            result = try await locks.withLock(resource: lockKey) {
+                try self.emergencyStop.ensureNotStopped()
+                try Task.checkCancellation()
+                return try await self.dispatchWithFallback(action: action, retryBudget: 2)
+            }
+        } catch {
+            observer?(action, .failed, nil)
+            throw error
         }
+
+        observer?(action, result.succeeded ? .succeeded : .failed, result)
 
         // 3. Record verified completion, audit log, and undo journal
         await recovery.markCompleted(idempotencyKey: action.idempotencyKey)

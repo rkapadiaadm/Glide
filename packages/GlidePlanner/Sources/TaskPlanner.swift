@@ -426,7 +426,8 @@ public actor TaskPlanner {
             let safeObjective = String(objective.prefix(16_000))
             let systemPrompt = """
             You are Glide's Task Planner. If the user is requesting desktop actions, convert the request into a JSON object:
-            {"steps":[{"id":"s1","title":"...","action_type":"file.create_folder|document.write|spreadsheet.write|reminders.create|calendar.create_event|local.calculate|browser.open_url","target_app":"Finder","target_resource":"...","parameters":{},"depends_on":[]}]}
+            {"steps":[{"id":"s1","title":"...","action_type":"app.open|app.open_url|app.quit|file.create_folder|document.write|spreadsheet.write|reminders.create|calendar.create_event|local.calculate|browser.open_url","target_app":"Finder","target_resource":"...","parameters":{},"depends_on":[]}]}
+            Parameter hints: app.open/app.quit use {"app_name":"Notes"}; app.open_url uses {"url":"https://..."} to open websites in the user's browser or local file:// folders in Finder.
             If the user is asking a general question that requires no computer actions, return {"steps":[]}.
             Never emit raw shell commands. Return valid JSON only.
             """

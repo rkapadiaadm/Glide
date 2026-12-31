@@ -1284,6 +1284,173 @@ srv.handle_request()
         XCTAssertFalse(afterDisconnect)
         await rt.shutdown()
     }
+
+    // MARK: - 24. Speech Endpoint Detection (Silence Finalization & No-Speech Timeout)
+
+    func testSpeechEndpointDetectorSilenceAndNoSpeech() {
+        let t0: Double = 1_000.0
+        var detector = SpeechEndpointDetector(startedAt: t0, silenceTimeout: 1.2, noSpeechTimeout: 8.0)
+
+        // Partial transcript emits .partial immediately
+        XCTAssertEqual(detector.ingest(text: "open", isFinal: false, at: t0 + 0.3), .partial("open"))
+        XCTAssertEqual(detector.ingest(text: "open Safari", isFinal: false, at: t0 + 0.8), .partial("open Safari"))
+
+        // Before silenceTimeout elapses, tick emits .none
+        XCTAssertEqual(detector.tick(at: t0 + 1.5), .none)
+        // Once 1.2 s of silence passes after last change (0.8 + 1.2 = 2.0), tick emits .final
+        XCTAssertEqual(detector.tick(at: t0 + 2.1), .final("open Safari"))
+        // Subsequent ticks are no-ops
+        XCTAssertEqual(detector.tick(at: t0 + 5.0), .none)
+
+        // No-speech timeout fires when nothing is spoken
+        var silentDetector = SpeechEndpointDetector(startedAt: t0, silenceTimeout: 1.2, noSpeechTimeout: 8.0)
+        XCTAssertEqual(silentDetector.tick(at: t0 + 7.0), .none)
+        XCTAssertEqual(silentDetector.tick(at: t0 + 8.1), .noSpeech)
+
+        // Immediate isFinal=true finalizes right away
+        var immediateDetector = SpeechEndpointDetector(startedAt: t0, silenceTimeout: 1.2, noSpeechTimeout: 8.0)
+        XCTAssertEqual(immediateDetector.ingest(text: "open Notes", isFinal: true, at: t0 + 0.5), .final("open Notes"))
+
+        // Recognizer ending flushes buffered partial text
+        var endedDetector = SpeechEndpointDetector(startedAt: t0, silenceTimeout: 1.2, noSpeechTimeout: 8.0)
+        _ = endedDetector.ingest(text: "google weather", isFinal: false, at: t0 + 0.4)
+        XCTAssertEqual(endedDetector.recognizerEnded(), .final("google weather"))
+    }
+
+    // MARK: - 25. Expanded Deterministic Intent Engine (Any App, Websites, Folders, Web Search, Quit)
+
+    func testExpandedIntentEngineAppsWebsitesFoldersSearchAndQuit() {
+        let engine = DeterministicIntentEngine()
+
+        // Politeness stripping + alias app
+        let notes = engine.recognize("Hey Glide, please open the Notes app")
+        XCTAssertEqual(notes?.proposedAction?.type, "app.open")
+        XCTAssertEqual(notes?.proposedAction?.targetApp, "Notes")
+
+        // Generic app fallback (arbitrary installed app name)
+        let genericApp = engine.recognize("open Logic Pro")
+        XCTAssertEqual(genericApp?.proposedAction?.type, "app.open")
+        XCTAssertEqual(genericApp?.proposedAction?.targetApp, "Logic Pro")
+        XCTAssertEqual(genericApp?.proposedAction?.parameters["app_name"], "Logic Pro")
+
+        // Named website alias -> app.open_url
+        let yt = engine.recognize("open youtube")
+        XCTAssertEqual(yt?.proposedAction?.type, "app.open_url")
+        XCTAssertEqual(yt?.proposedAction?.parameters["url"], "https://www.youtube.com")
+        XCTAssertNil(yt?.proposedAction?.targetApp)
+
+        // Domain website -> app.open_url
+        let domain = engine.recognize("go to github.com")
+        XCTAssertEqual(domain?.proposedAction?.type, "app.open_url")
+        XCTAssertEqual(domain?.proposedAction?.parameters["url"], "https://github.com")
+
+        // Folder alias -> file:// URL via app.open_url
+        let downloads = engine.recognize("open downloads")
+        XCTAssertEqual(downloads?.proposedAction?.type, "app.open_url")
+        XCTAssertTrue(downloads?.proposedAction?.parameters["url"]?.hasPrefix("file://") == true)
+        XCTAssertTrue(downloads?.proposedAction?.parameters["url"]?.contains("Downloads") == true)
+
+        // Web search (Google & YouTube)
+        let googleSearch = engine.recognize("google weather Toronto")
+        XCTAssertEqual(googleSearch?.proposedAction?.type, "app.open_url")
+        XCTAssertTrue(googleSearch?.proposedAction?.parameters["url"]?.contains("google.com/search?q=") == true)
+
+        let ytSearch = engine.recognize("search youtube for swift concurrency")
+        XCTAssertEqual(ytSearch?.proposedAction?.type, "app.open_url")
+        XCTAssertTrue(ytSearch?.proposedAction?.parameters["url"]?.contains("youtube.com/results?search_query=") == true)
+
+        // File search with " in " still routes to file.search (not web search)
+        let fileSearch = engine.recognize("search for report in /tmp")
+        XCTAssertEqual(fileSearch?.proposedAction?.type, "file.search")
+
+        // Quit app
+        let quit = engine.recognize("quit Music")
+        XCTAssertEqual(quit?.proposedAction?.type, "app.quit")
+        XCTAssertEqual(quit?.proposedAction?.targetApp, "Music")
+
+        // Compound commands defer to planner / LLM
+        XCTAssertNil(engine.recognize("open Safari and Notes"))
+        XCTAssertNil(engine.recognize("open Notes then write a summary"))
+    }
+
+    // MARK: - 26. UserDirect App Lifecycle Policy & Untrusted Isolation
+
+    func testUserDirectAppOpenAllowedWhileUntrustedBlocked() async throws {
+        let pm = PermissionManager()
+        let stop = EmergencyStopController()
+        let policy = SecurityPolicyEngine(permissionManager: pm, emergencyStop: stop)
+
+        // Direct user request to open an app not in the explicit allowlist succeeds
+        let directOpen = GlideAction(
+            type: "app.open",
+            targetApp: "Calculator",
+            parameters: ["app_name": "Calculator"],
+            trust: .userDirect
+        )
+        let eval = try await policy.evaluate(directOpen, mode: .act)
+        XCTAssertTrue(eval.allowed)
+        XCTAssertFalse(eval.requiresConfirmation)
+
+        // Untrusted content attempting to open an app is still strictly blocked
+        let untrustedOpen = GlideAction(
+            type: "app.open",
+            targetApp: "Calculator",
+            parameters: ["app_name": "Calculator"],
+            trust: .untrustedExternal
+        )
+        do {
+            _ = try await policy.evaluate(untrustedOpen, mode: .act)
+            XCTFail("Untrusted external content must never be allowed to open unauthorized apps")
+        } catch GlideError.permissionDenied {}
+    }
+
+    // MARK: - 27. NativeAppControlConnector URL Scheme Validation
+
+    func testNativeAppControlConnectorRejectsInvalidURLScheme() async throws {
+        let connector = NativeAppControlConnector()
+        XCTAssertTrue(connector.canHandle(actionType: "app.open_url"))
+        XCTAssertTrue(connector.canHandle(actionType: "app.quit"))
+
+        let badAction = GlideAction(
+            type: "app.open_url",
+            parameters: ["url": "javascript:alert(1)"],
+            trust: .userDirect
+        )
+        do {
+            _ = try await connector.execute(badAction)
+            XCTFail("javascript: scheme must be rejected")
+        } catch GlideError.invalidInput {}
+    }
+
+    // MARK: - 28. ExecutionEngine Lifecycle Observer
+
+    func testExecutionEngineLifecycleObserverEmitsStartingAndSucceeded() async throws {
+        let rt = try await GlideRuntime(
+            databasePath: "\(tempRoot!)/observer_rt.sqlite",
+            browserBridgePath: "\(repoRootPath())/services/browser/browser_bridge.mjs",
+            repoRoot: repoRootPath(),
+            useNativeEventKit: false
+        )
+        let tracker = LockedOrderTracker()
+        await rt.executor.setLifecycleObserver { action, phase, _ in
+            Task { await tracker.append("\(action.type):\(phase.rawValue)") }
+        }
+
+        let calcAction = GlideAction(
+            type: "local.calculate",
+            parameters: ["expression": "6 * 7"],
+            preferredPathways: [.deterministicLocal],
+            trust: .userDirect
+        )
+        let result = try await rt.executor.executeAction(calcAction, mode: .act)
+        XCTAssertTrue(result.succeeded)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        let events = await tracker.snapshot()
+        XCTAssertTrue(events.contains("local.calculate:starting"))
+        XCTAssertTrue(events.contains("local.calculate:succeeded"))
+        await rt.shutdown()
+    }
 }
 
 private actor LockedOrderTracker {

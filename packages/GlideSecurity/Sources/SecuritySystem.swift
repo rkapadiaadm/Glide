@@ -98,7 +98,7 @@ public struct ActionRiskClassifier: Sendable {
             "file.rename", "file.move", "file.organize", "file.create_folder",
             "document.write", "document.edit", "spreadsheet.write", "spreadsheet.format",
             "calendar.create", "reminders.create", "preferences.set", "fusion.modify",
-            "browser.fill", "browser.click", "ui.type", "ui.click"
+            "browser.fill", "browser.click", "ui.type", "ui.click", "app.quit"
         ]
         if mediumRiskPrefixes.contains(where: { t.hasPrefix($0) || t == $0 }) {
             return .medium
@@ -344,7 +344,10 @@ public actor SecurityPolicyEngine {
         }
 
         // 5. Application authorization check (when targeting an OS app explicitly)
-        if let app = action.targetApp, !app.isEmpty,
+        let directAppLifecycleActions: Set<String> = ["app.open", "app.switch", "app.open_url", "app.quit"]
+        let isUserDirectAppLaunch = (action.trust == .userDirect) && directAppLifecycleActions.contains(lowerType)
+        if !isUserDirectAppLaunch,
+           let app = action.targetApp, !app.isEmpty,
            (lowerType.hasPrefix("app.") || lowerType.hasPrefix("ui.") || lowerType.hasPrefix("accessibility.")) {
             let appAllowed = await permissionManager.isApplicationAuthorized(app)
             if !appAllowed {

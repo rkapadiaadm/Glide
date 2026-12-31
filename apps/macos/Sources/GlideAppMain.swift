@@ -5,6 +5,7 @@ import GlideUI
 
 #if os(macOS) && canImport(AppKit) && canImport(SwiftUI)
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
@@ -17,6 +18,9 @@ private final class KeyableFloatingPanel: NSPanel {
 final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var commandPanel: NSPanel?
+    private var commandHostingView: NSHostingView<FloatingCommandBarView>?
+    private var panelResizeCancellable: AnyCancellable?
+    private let panelAutosaveName = "GlideFloatingCommandBar"
     private var guidanceOverlayPanel: NSPanel?
     private var dashboardWindow: NSWindow?
     private var globalKeyMonitor: Any?
@@ -62,6 +66,7 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = menuIcon
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Show Floating Command Bar (Opt+Space)", action: #selector(toggleFloatingCommandBar), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Reset Command Bar Position", action: #selector(resetCommandBarPosition), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Open Glide Dashboard", action: #selector(openDashboard), keyEquivalent: "d"))
         menu.addItem(NSMenuItem.separator())
         let stopItem = NSMenuItem(title: "Emergency Stop (Cmd+Ctrl+Opt+.)", action: #selector(triggerStop), keyEquivalent: "")
@@ -90,13 +95,58 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
         let rootView = FloatingCommandBarView(viewModel: viewModel) { [weak self] in
             self?.openDashboard()
         }
-        panel.contentView = NSHostingView(rootView: rootView)
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.sizingOptions = []
+        panel.contentView = hosting
+        self.commandHostingView = hosting
+        self.commandPanel = panel
+
+        if !panel.setFrameUsingName(panelAutosaveName) {
+            positionPanelDefaultTopCenter(panel)
+        }
+        panel.setFrameAutosaveName(panelAutosaveName)
+        resizeCommandPanelToFit()
+
+        panelResizeCancellable = viewModel.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.resizeCommandPanelToFit()
+                }
+            }
+    }
+
+    private func positionPanelDefaultTopCenter(_ panel: NSPanel) {
         if let screen = NSScreen.main {
-            let x = screen.visibleFrame.midX - 320
-            let y = screen.visibleFrame.maxY - 140
+            let width = panel.frame.width > 0 ? panel.frame.width : 640
+            let height = panel.frame.height > 0 ? panel.frame.height : 112
+            let x = screen.visibleFrame.midX - (width / 2.0)
+            let y = screen.visibleFrame.maxY - height - 28
             panel.setFrameOrigin(NSPoint(x: x, y: y))
         }
-        self.commandPanel = panel
+    }
+
+    private func resizeCommandPanelToFit() {
+        guard let panel = commandPanel, let hosting = commandHostingView else { return }
+        let fitting = hosting.fittingSize
+        let targetWidth: CGFloat = 640
+        let targetHeight = max(104, min(420, ceil(fitting.height)))
+        var frame = panel.frame
+        guard abs(frame.height - targetHeight) > 1.0 || abs(frame.width - targetWidth) > 1.0 else { return }
+        let topY = frame.maxY
+        frame.size.width = targetWidth
+        frame.size.height = targetHeight
+        frame.origin.y = topY - targetHeight
+        panel.setFrame(frame, display: true, animate: false)
+    }
+
+    @objc private func resetCommandBarPosition() {
+        guard let panel = commandPanel else { return }
+        NSWindow.removeFrame(usingName: panelAutosaveName)
+        resizeCommandPanelToFit()
+        positionPanelDefaultTopCenter(panel)
+        panel.saveFrame(usingName: panelAutosaveName)
+        showFloatingCommandBar()
     }
 
     private func setupGuidanceOverlayPanel() {
@@ -144,6 +194,7 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showFloatingCommandBar() {
+        resizeCommandPanelToFit()
         commandPanel?.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }

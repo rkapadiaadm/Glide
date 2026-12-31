@@ -1037,13 +1037,19 @@ public struct NativeAppControlConnector: ApplicationConnector {
     public let capabilities: [ConnectorCapability] = [
         ConnectorCapability(actionType: "app.open", description: "Launch a native application via NSWorkspace", pathway: .nativeAPI, verificationStatus: .implementedAwaitingVerification),
         ConnectorCapability(actionType: "app.switch", description: "Activate a running application via NSWorkspace", pathway: .nativeAPI, verificationStatus: .implementedAwaitingVerification),
+        ConnectorCapability(actionType: "app.open_url", description: "Open a website URL or local folder in the user's default browser or Finder", pathway: .nativeAPI, verificationStatus: .implementedAwaitingVerification),
+        ConnectorCapability(actionType: "app.quit", description: "Gracefully quit a running macOS application", pathway: .nativeAPI, verificationStatus: .implementedAwaitingVerification),
         ConnectorCapability(actionType: "local.calculate", description: "Deterministic safe math evaluation", pathway: .deterministicLocal, verificationStatus: .implementedAndVerified),
     ]
 
     public init() {}
 
     public func canHandle(actionType: String) -> Bool {
-        actionType == "app.open" || actionType == "app.switch" || actionType == "local.calculate"
+        actionType == "app.open"
+            || actionType == "app.switch"
+            || actionType == "app.open_url"
+            || actionType == "app.quit"
+            || actionType == "local.calculate"
     }
 
     public func execute(_ action: GlideAction) async throws -> ActionResult {
@@ -1065,7 +1071,67 @@ public struct NativeAppControlConnector: ApplicationConnector {
             )
         }
 
-        let appName = action.parameters["app_name"] ?? action.targetApp ?? ""
+        if action.type == "app.open_url" {
+            let rawURL = (action.parameters["url"] ?? action.targetResource ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: rawURL), let scheme = url.scheme?.lowercased(),
+                  ["http", "https", "file"].contains(scheme) else {
+                throw GlideError.invalidInput("Unsupported or invalid URL '\(rawURL)'. Only http, https, and file URLs are allowed.")
+            }
+            if scheme == "file" {
+                let path = url.path
+                guard FileManager.default.fileExists(atPath: path) else {
+                    throw GlideError.resourceNotFound("Folder or file '\(path)' does not exist.")
+                }
+            }
+            #if os(macOS)
+            let opened = await MainActor.run { NSWorkspace.shared.open(url) }
+            guard opened else {
+                throw GlideError.executionFailed("macOS could not open '\(rawURL)'.")
+            }
+            let display = scheme == "file" ? url.lastPathComponent : (url.host ?? rawURL)
+            return ActionResult(
+                actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
+                summary: "Opened \(display).", output: ["url": rawURL],
+                durationMs: GlideClock.monotonicMs() - start, verified: true
+            )
+            #else
+            throw GlideError.unsupportedOnPlatform("Opening '\(rawURL)' in the desktop browser/Finder requires macOS NSWorkspace.")
+            #endif
+        }
+
+        let appName = (action.parameters["app_name"] ?? action.targetApp ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !appName.isEmpty else {
+            throw GlideError.invalidInput("Missing application name for '\(action.type)'.")
+        }
+
+        if action.type == "app.quit" {
+            #if os(macOS)
+            let running = NSWorkspace.shared.runningApplications.first {
+                $0.localizedName?.lowercased() == appName.lowercased()
+            }
+            guard let running else {
+                return ActionResult(
+                    actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
+                    summary: "\(appName) is not currently running.", output: ["app": appName, "was_running": "false"],
+                    durationMs: GlideClock.monotonicMs() - start, verified: true
+                )
+            }
+            let terminated = running.terminate()
+            guard terminated else {
+                throw GlideError.executionFailed("Could not quit \(appName).")
+            }
+            return ActionResult(
+                actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
+                summary: "Quit \(running.localizedName ?? appName).", output: ["app": running.localizedName ?? appName],
+                durationMs: GlideClock.monotonicMs() - start, verified: true
+            )
+            #else
+            throw GlideError.unsupportedOnPlatform("Quitting GUI applications ('\(appName)') requires macOS NSWorkspace.")
+            #endif
+        }
+
         #if os(macOS)
         let running = NSWorkspace.shared.runningApplications.first {
             $0.localizedName?.lowercased() == appName.lowercased()
@@ -1074,17 +1140,13 @@ public struct NativeAppControlConnector: ApplicationConnector {
             running.activate()
             return ActionResult(
                 actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
-                summary: "Activated \(appName).", output: ["app": appName],
+                summary: "Activated \(running.localizedName ?? appName).", output: ["app": running.localizedName ?? appName],
                 durationMs: GlideClock.monotonicMs() - start, verified: true
             )
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-a", appName]
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw GlideError.resourceNotFound("Application '\(appName)' is not installed on this Mac.")
+        let exitCode = try await Self.runOpenAppAsync(appName: appName)
+        guard exitCode == 0 else {
+            throw GlideError.resourceNotFound("Couldn't find an app named '\(appName)' on this Mac.")
         }
         return ActionResult(
             actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
@@ -1095,6 +1157,27 @@ public struct NativeAppControlConnector: ApplicationConnector {
         throw GlideError.unsupportedOnPlatform("Native GUI application launch ('\(appName)') requires macOS NSWorkspace.")
         #endif
     }
+
+    #if os(macOS)
+    private static func runOpenAppAsync(appName: String) async throws -> Int32 {
+        try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-a", appName]
+            process.standardOutput = Pipe()
+            process.standardError = Pipe()
+            process.terminationHandler = { proc in
+                continuation.resume(returning: proc.terminationStatus)
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+    #endif
 }
 
 /// Registry holding standardized connectors and generating the verified capability matrix.
