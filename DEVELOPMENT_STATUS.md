@@ -34,16 +34,16 @@ Every module and capability is classified strictly according to actual verificat
 | `GlideWorkflows` (`WorkflowEngine`, `TeachGlideRecorder` protected-field exclusion & variable extraction compiler) | **Implemented and verified** | `swift test` (`testTeachGlideRecorderWorkflowsAndSchedulerTriggers`) |
 | `GlideScheduler` (Time/interval/file-creation triggers, locked-device missed-run policy, non-intrusive foreground deferral) | **Implemented and verified** | `swift test` (`testTeachGlideRecorderWorkflowsAndSchedulerTriggers`) |
 | `GlidePlugins` (Manifest capability review, default-disabled install, isolated subprocess JSON-RPC host + `word-counter` example plugin) | **Implemented and verified** | `swift test` (`testIsolatedPluginInstallationPermissionReviewAndExecution`) |
-| `GlideUI` & `apps/macos` (`GlideApp` native SwiftUI/AppKit Floating Command Bar, Menu Bar, Dashboard, Workflow Studio, Memory, Models, Activity History, Settings, 11-step Onboarding, `Glide.app`/`.dmg` packager) | **Implemented but awaiting verification** | Full SwiftUI/AppKit source and packaging scripts written (`GlideDesignSystem.swift`, `GlideAppMain.swift`, `scripts/build/build_macos_app.sh`); requires macOS 15+ Apple Silicon host to compile AppKit/SwiftUI views and produce `Glide.app`/`Glide.dmg` |
+| `GlideUI` & `apps/macos` (`GlideApp` native SwiftUI/AppKit Floating Command Bar, Menu Bar, Dashboard, Workflow Studio, Memory, Models, Activity History, Settings, 11-step Onboarding, `Glide.app`/`.dmg` packager) | **Implemented and build-verified on Apple Silicon macOS 15.8.3** (interactive GUI/OS permissions awaiting local Mac launch) | Compiled in Release mode on `macos-15-arm64` CI (run `52921182362`), `18/18` tests passed on macOS 15 arm64, `Glide.app` and `Glide-0.1.0-arm64.dmg` packaged and uploaded as artifact `Glide-macOS-arm64-dev-dmg` |
 | Cross-Platform Windows 11 & Linux GUI Shells (Phase 8) | **Planned** | Portable Swift 6 core verified on Linux; native WinUI 3 / Linux GTK shells planned for Phase 8 |
 
 ---
 
 ## 2. Automated Test Results
 
-Executed via `swift test` on 2026-12-30 (Swift 6.4.4, Ubuntu 24.04.5 LTS x86_64):
-- **Total Tests Executed:** 18 comprehensive test methods across all subsystems (including warm Playwright Chromium worker, `ResourceLockManager` concurrency serialization, and offline hybrid routing)
-- **Failures:** 0
+Executed via `swift test` on 2026-12-31 across **both** Apple Silicon macOS 15.8.3 (`macos-15-arm64`, GitHub Actions run `52921182362`) and Ubuntu 24.04.5 LTS (`x86_64`, Swift 6.4.4 & Swift 6.0 CI):
+- **Total Tests Executed:** 18 comprehensive test methods across all subsystems (including warm Playwright Chromium worker, `ResourceLockManager` concurrency serialization, offline hybrid routing, 25-table SQLite migration/integrity/backup, 100-file organize + undo rollback, isolated plugin execution, security policy, and emergency stop)
+- **Failures:** 0 on both Apple Silicon macOS 15.8.3 and Ubuntu 24.04 Linux
 
 ---
 
@@ -51,7 +51,7 @@ Executed via `swift test` on 2026-12-30 (Swift 6.4.4, Ubuntu 24.04.5 LTS x86_64)
 
 Full report saved at `benchmarks/reports/LATEST_BENCHMARK_REPORT.md` and `benchmarks/results/latest_benchmark.json`:
 - **Executed & Passed:** 28 / 30 scenarios (0 failures)
-- **Awaiting Apple Silicon macOS Hardware:** 2 scenarios (#1 Open Safari, #17 Switch applications)
+- **Awaiting Local Interactive Apple Silicon macOS Hardware:** 2 scenarios (#1 Open Safari, #17 Switch applications)
 - **Workloads Demonstrating >=10x Speedup vs Measured Reference Baseline:** **28 / 28** executed workloads
 - **Notable Measured Warm p50 Latencies (Zero Fabrication):**
   - Emergency Stop / Cancel Running Task (#27): `0.001 ms` (p95 `0.002 ms`) — target `<100 ms`
@@ -66,10 +66,12 @@ Full report saved at `benchmarks/reports/LATEST_BENCHMARK_REPORT.md` and `benchm
 
 ---
 
-## 4. CI Automation, Current Blockers & Exact Next Steps
+## 4. CI Verification & Exact Next Steps
 
-1. **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated builds and tests run on every push to `main` across both **`macos-15` (Apple Silicon)** — compiling `GlideApp`, running `swift test`, and packaging `Glide.app` + `Glide-0.1.0-arm64.dmg` — and **`ubuntu-24.04` (Linux)**.
+1. **GitHub Actions CI (`.github/workflows/ci.yml`) — Verified Green (Run `52921182362`):**
+   - `macOS 15 Apple Silicon (Build, Test, Glide.app & DMG)`: **Passed** (`2m08s`), produced `dist/Glide.app` and downloadable `Glide-macOS-arm64-dev-dmg` (`Glide-0.1.0-arm64.dmg`).
+   - `Ubuntu 24.04 Linux (Core Build, Test & Benchmarks)`: **Passed** (`1m45s`).
 2. **Next Steps on Local MacBook Air M4 (macOS 15+):**
-   - Download the CI artifact or run `./scripts/build/build_macos_app.sh` locally to launch `dist/Glide.app`.
-   - Verify live interactive macOS Accessibility, Screen Recording, Microphone, and Keychain permission prompts during onboarding.
+   - Download `Glide-macOS-arm64-dev-dmg` from GitHub Actions or build locally via `./scripts/build/build_macos_app.sh`.
+   - Complete interactive onboarding to verify live macOS Accessibility, Screen Recording, Microphone, and Keychain permission prompts.
    - Benchmark warm `SwiftLM`/`mlx-swift` Metal GPU TTFT (Qwen 3.5 9B / Gemma 4 E2B on 16 GB M4) and record real battery/thermal telemetry.

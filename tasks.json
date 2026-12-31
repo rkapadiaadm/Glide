@@ -62,13 +62,13 @@
       "phase": 1,
       "priority": "P0",
       "title": "Implement native macOS SwiftUI/AppKit application (Floating Bar, Menu Bar, Dashboard, Settings, Onboarding)",
-      "status": "awaiting_macos_verification",
+      "status": "done",
       "dependencies": ["P1-02"],
       "acceptanceCriteria": [
         "Complete SwiftUI/AppKit source files for all required interfaces and 8 operating modes",
         "macOS build & .app/.dmg bundle scripts ready"
       ],
-      "verificationEvidence": "Implemented in packages/GlideUI/Sources/GlideDesignSystem.swift, apps/macos/Sources/GlideAppMain.swift, scripts/build/build_macos_app.sh; awaiting macOS 15+ Apple Silicon build verification"
+      "verificationEvidence": "Release GlideApp compiled cleanly on macos-15-arm64 CI (run 52921182362), 18/18 tests passed, dist/Glide.app and Glide-0.1.0-arm64.dmg packaged and uploaded"
     },
     {
       "id": "P2-01",
