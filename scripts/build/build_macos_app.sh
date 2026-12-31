@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/Glide.app"
 DMG_PATH="${DIST_DIR}/Glide-1.0.0-rc1-arm64.dmg"
+cd "${ROOT_DIR}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "NOTE: Building Glide.app and Glide.dmg requires macOS (Darwin)."
