@@ -50,6 +50,7 @@ public enum GlideThemeTokens {
 }
 
 #if os(macOS) && canImport(SwiftUI)
+import AppKit
 import SwiftUI
 import ServiceManagement
 

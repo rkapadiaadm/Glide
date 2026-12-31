@@ -175,9 +175,8 @@ public actor InMemoryAccessibilityProvider: AccessibilityProvider {
 }
 
 #if os(macOS)
-/// Native macOS Accessibility provider wrapping live AXUIElement handles for real semantic action dispatch.
-public final class MacOSAccessibilityProvider: AccessibilityProvider, @unchecked Sendable {
-    private let lock = NSLock()
+/// Native macOS Accessibility provider wrapping live AXUIElement handles inside a Swift 6 actor for real semantic action dispatch.
+public actor MacOSAccessibilityProvider: AccessibilityProvider {
     private var liveElements: [String: AXUIElement] = [:]
 
     public init() {}
@@ -214,11 +213,9 @@ public final class MacOSAccessibilityProvider: AccessibilityProvider, @unchecked
             handles: &capturedHandles
         )
 
-        lock.lock()
         for (k, v) in capturedHandles {
             liveElements[k] = v
         }
-        lock.unlock()
         return nodes
     }
 
@@ -230,11 +227,7 @@ public final class MacOSAccessibilityProvider: AccessibilityProvider, @unchecked
                 reason: "Accessibility permission denied."
             )
         }
-        lock.lock()
-        let handle = liveElements[elementId]
-        lock.unlock()
-
-        guard let element = handle else {
+        guard let element = liveElements[elementId] else {
             throw GlideError.resourceNotFound("Cached AXUIElement handle '\(elementId)' expired or not found; re-capture accessibility tree.")
         }
 
