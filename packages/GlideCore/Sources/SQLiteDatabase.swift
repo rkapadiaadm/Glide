@@ -123,8 +123,13 @@ public actor SQLiteDatabase {
         var errMsg: UnsafeMutablePointer<CChar>?
         let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
         if rc != SQLITE_OK {
-            let msg = errMsg.map { String(cString: $0) } ?? lastError(db)
-            sqlite3_free(errMsg)
+            let msg: String
+            if let errMsg {
+                msg = String(cString: errMsg)
+                sqlite3_free(errMsg)
+            } else {
+                msg = lastError(db)
+            }
             throw GlideError.databaseError("SQL script failed: \(msg)")
         }
     }

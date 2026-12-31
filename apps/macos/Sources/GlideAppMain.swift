@@ -67,11 +67,12 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupGlobalEmergencyStopMonitor() {
         // Command + Control + Option + '.' emergency stop monitor (avoids macOS Force Quit Cmd+Opt+Esc)
-        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        let vm = viewModel
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection([.command, .control, .option])
             if flags == [.command, .control, .option], event.charactersIgnoringModifiers == "." {
                 Task { @MainActor in
-                    self?.viewModel.triggerEmergencyStop()
+                    vm.triggerEmergencyStop()
                 }
             }
         }
@@ -104,7 +105,7 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
             self.dashboardWindow = window
         }
         dashboardWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     @objc private func triggerStop() {
@@ -113,6 +114,7 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+@MainActor
 struct GlideMacAppEntry {
     static func main() {
         let app = NSApplication.shared

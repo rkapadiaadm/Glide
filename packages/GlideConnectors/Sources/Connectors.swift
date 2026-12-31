@@ -1028,7 +1028,7 @@ public struct NativeAppControlConnector: ApplicationConnector {
             $0.localizedName?.lowercased() == appName.lowercased()
         }
         if let running {
-            running.activate(options: [])
+            running.activate()
             return ActionResult(
                 actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
                 summary: "Activated \(appName).", output: ["app": appName],

@@ -2,6 +2,7 @@ import Foundation
 import GlideCore
 import GlideAccessibility
 #if os(macOS)
+import CoreGraphics
 import ScreenCaptureKit
 import Vision
 #endif
