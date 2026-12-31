@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Glide</string>
+    <key>CFBundleExecutable</key>
+    <string>GlideApp</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.glide.desktop</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Glide</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Glide uses the microphone only when voice mode is active to transcribe commands locally. Raw audio is not retained by default.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Glide uses on-device speech recognition to understand spoken commands with low latency.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Glide uses Apple Events to automate only the applications you explicitly authorize.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Glide accesses Calendar only when you ask it to prepare or read calendar events.</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>Glide accesses Reminders only when you ask it to create or manage reminders.</string>
+</dict>
+</plist>

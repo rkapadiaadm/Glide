@@ -1,0 +1,19 @@
+{
+  "id": "com.glide.example.word-counter",
+  "name": "Word Counter",
+  "version": "1.0.0",
+  "developer": "Project Glide Examples",
+  "description": "Counts words and characters in provided text inside an isolated subprocess.",
+  "requiredPermissions": ["text.analyze"],
+  "supportedActions": ["text.word_count"],
+  "inputSchemas": {
+    "text.word_count": "{\"text\": \"string\"}"
+  },
+  "outputSchemas": {
+    "text.word_count": "{\"words\": \"integer\", \"characters\": \"integer\"}"
+  },
+  "networkRequirements": [],
+  "storageRequirements": [],
+  "supportedOperatingSystems": ["macos", "linux"],
+  "executableCommand": ["/usr/bin/python3", "plugin.py"]
+}

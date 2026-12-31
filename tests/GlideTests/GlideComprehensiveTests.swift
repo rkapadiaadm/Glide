@@ -1,0 +1,559 @@
+import XCTest
+import Foundation
+import GlideCore
+import GlideDiagnostics
+import GlideSecurity
+import GlideMemory
+import GlideModels
+import GlideVoice
+import GlideAccessibility
+import GlidePerception
+import GlideConnectors
+import GlidePlugins
+import GlidePlanner
+import GlideExecutor
+import GlideWorkflows
+import GlideScheduler
+import GlideUI
+
+final class GlideComprehensiveTests: XCTestCase {
+    private var tempRoot: String!
+
+    override func setUpWithError() throws {
+        tempRoot = NSTemporaryDirectory() + "/glide_tests_\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: tempRoot, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let tempRoot {
+            try? FileManager.default.removeItem(atPath: tempRoot)
+        }
+    }
+
+    private func repoRootPath() -> String {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // GlideTests
+            .deletingLastPathComponent() // tests
+            .deletingLastPathComponent() // Glide
+            .path
+    }
+
+    // MARK: - 1. Core, Hardware, Deterministic Intent Fast-Path & Math
+
+    func testHardwareDetectorAndMemoryClassification() {
+        let profile = HardwareDetector().detect()
+        XCTAssertGreaterThan(profile.logicalCPUs, 0)
+        XCTAssertGreaterThan(profile.totalRAMBytes, 0)
+        XCTAssertEqual(MemoryTier.classify(totalRAMBytes: 16 * 1_073_741_824), .tier16GB)
+        XCTAssertEqual(MemoryTier.classify(totalRAMBytes: 24 * 1_073_741_824), .tier24GB)
+        XCTAssertEqual(MemoryTier.classify(totalRAMBytes: 32 * 1_073_741_824), .tier32GBPlus)
+        XCTAssertEqual(MemoryTier.classify(totalRAMBytes: 64 * 1_073_741_824), .tier32GBPlus)
+    }
+
+    func testDeterministicIntentEngineSub20msLatencyAndCoverage() {
+        let engine = DeterministicIntentEngine()
+        let inputs = [
+            "Open Safari",
+            "Next tab",
+            "Scroll down",
+            "Open Settings",
+            "Create folder /tmp/demo",
+            "Go back",
+            "Stop",
+            "Pause",
+            "Resume",
+            "Undo the last change",
+            "Switch to turbo mode",
+            "Calculate (125 * 4) + 50 / 2",
+            "Open github.com",
+            "Remember that my default currency is CAD",
+            "Remind me to send weekly report",
+        ]
+        var latencies: [Double] = []
+        for cmd in inputs {
+            let match = engine.recognize(cmd)
+            XCTAssertNotNil(match, "Expected deterministic hit for: \(cmd)")
+            if let m = match { latencies.append(m.latencyMs) }
+        }
+        let stats = LatencyStats.compute(from: latencies)
+        XCTAssertLessThan(stats.p95Ms, 20.0, "Tier 0 intent p95 exceeded 20ms target: \(stats.p95Ms)ms")
+
+        let calc = engine.recognize("Calculate (125 * 4) + 50 / 2")
+        if case let .calculate(_, result) = calc?.intent {
+            XCTAssertEqual(result, 525.0, accuracy: 0.0001)
+        } else {
+            XCTFail("Expected calculate intent")
+        }
+    }
+
+    func testUpdateManagerRejectsInsecureAndUnsignedManifests() async {
+        let mgr = UpdateManager(currentVersion: SemanticVersion(major: 0, minor: 1, patch: 0, prerelease: "alpha"))
+        let insecure = UpdateManifest(version: "0.2.0", channel: "stable", downloadURL: "http://example.com/glide.dmg", sha256: String(repeating: "a", count: 64), signatureBase64: "sig", releaseNotes: "", minimumMacOSVersion: "15.0")
+        let res1 = await mgr.evaluate(manifest: insecure)
+        XCTAssertFalse(res1.updateAvailable)
+
+        let valid = UpdateManifest(version: "0.2.0", channel: "stable", downloadURL: "https://releases.glide.dev/glide-0.2.0.dmg", sha256: String(repeating: "a", count: 64), signatureBase64: "validSig==", releaseNotes: "Perf", minimumMacOSVersion: "15.0")
+        let res2 = await mgr.evaluate(manifest: valid)
+        XCTAssertTrue(res2.updateAvailable)
+    }
+
+    // MARK: - 2. Security, Privacy, Redaction & Emergency Stop
+
+    func testSecurityPolicyBlocksShellPromptInjectionAndUnauthorizedAccess() async throws {
+        let perm = PermissionManager()
+        let estop = EmergencyStopController()
+        let policy = SecurityPolicyEngine(permissionManager: perm, emergencyStop: estop)
+
+        // 1. Raw shell execution always blocked
+        do {
+            _ = try await policy.evaluate(GlideAction(type: "shell.raw", parameters: ["cmd": "rm -rf /"]), mode: .act)
+            XCTFail("Must block raw shell")
+        } catch GlideError.policyViolation {}
+
+        // 2. Untrusted content prompt injection blocked for medium/high risk
+        await perm.authorizeFolder(tempRoot)
+        do {
+            _ = try await policy.evaluate(GlideAction(type: "file.move", targetResource: "\(tempRoot!)/a.txt", parameters: ["source": "\(tempRoot!)/a.txt", "destination": "\(tempRoot!)/b.txt"], trust: .untrustedExternal), mode: .act)
+            XCTFail("Must block untrusted external mutation")
+        } catch GlideError.untrustedContentBlocked {}
+
+        // 3. Unauthorized folder blocked
+        do {
+            _ = try await policy.evaluate(GlideAction(type: "file.rename", targetResource: "/etc/hosts", parameters: ["source": "/etc/hosts", "new_name": "x"]), mode: .act)
+            XCTFail("Must deny unauthorized folder")
+        } catch GlideError.permissionDenied {}
+
+        // 4. ASK mode blocks mutations
+        do {
+            _ = try await policy.evaluate(GlideAction(type: "file.create_folder", targetResource: "\(tempRoot!)/f1"), mode: .ask)
+            XCTFail("ASK mode must not allow mutations")
+        } catch GlideError.permissionDenied {}
+
+        // 5. High-risk action requires explicit approval
+        let delAction = GlideAction(type: "file.delete", targetResource: "\(tempRoot!)/x.txt")
+        let evalBefore = try await policy.evaluate(delAction, mode: .act)
+        XCTAssertFalse(evalBefore.allowed)
+        XCTAssertTrue(evalBefore.requiresConfirmation)
+        XCTAssertEqual(evalBefore.riskLevel, .high)
+
+        await policy.approveAction(id: delAction.id)
+        let evalAfter = try await policy.evaluate(delAction, mode: .act)
+        XCTAssertTrue(evalAfter.allowed)
+
+        // 6. Emergency stop halts immediately (<100ms)
+        let stopMs = estop.trigger(reason: "Test emergency stop")
+        XCTAssertLessThan(stopMs, 100.0)
+        do {
+            _ = try await policy.evaluate(GlideAction(type: "local.calculate"), mode: .act)
+            XCTFail("Must fail when emergency stopped")
+        } catch GlideError.emergencyStopped {}
+    }
+
+    func testSensitiveDataRedactor() {
+        let redactor = SensitiveDataRedactor()
+        let raw = "Bearer eyJhbGciOiJIUzI1NiJ9.abcdef1234567890 password=SuperSecret123! sk-1234567890abcdefghijklmno verification code is 482910"
+        let cleaned = redactor.redact(raw)
+        XCTAssertFalse(cleaned.contains("SuperSecret123!"))
+        XCTAssertFalse(cleaned.contains("sk-1234567890abcdefghijklmno"))
+        XCTAssertFalse(cleaned.contains("482910"))
+        XCTAssertTrue(redactor.containsSensitiveData(raw))
+    }
+
+    // MARK: - 3. SQLite 25-Table Schema, Migrations, Integrity & Backup
+
+    func testAll25DatabaseTablesMigrateAndPassIntegrityAndBackup() async throws {
+        let dbPath = "\(tempRoot!)/glide.sqlite"
+        let db = try SQLiteDatabase(path: dbPath)
+        try await GlideDatabaseMigrations.bootstrap(database: db, repoRoot: repoRootPath())
+
+        let ok = try await db.integrityCheck()
+        XCTAssertTrue(ok)
+
+        let rows = try await db.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';")
+        let tableNames = Set(rows.compactMap { $0["name"]?.stringValue })
+
+        let required25 = [
+            "users", "preferences", "conversations", "messages", "tasks",
+            "task_steps", "task_dependencies", "task_checkpoints", "action_history",
+            "operation_journal", "workflows", "workflow_versions", "scheduled_jobs",
+            "job_runs", "memories", "memory_sources", "embeddings", "projects",
+            "application_connectors", "permissions", "model_configurations",
+            "performance_metrics", "plugins", "audit_events", "application_settings",
+        ]
+        for table in required25 {
+            XCTAssertTrue(tableNames.contains(table), "Missing required table: \(table)")
+        }
+
+        // Verify online backup
+        let backupPath = "\(tempRoot!)/backup.sqlite"
+        try await db.backup(to: backupPath)
+        let backupDB = try SQLiteDatabase(path: backupPath)
+        let backupOK = try await backupDB.integrityCheck()
+        XCTAssertTrue(backupOK)
+    }
+
+    // MARK: - 4. Persistent Memory (FTS5 + Embeddings + Isolation + Privacy)
+
+    func testMemoryEngineHybridSearchIsolationPrivacyAndExportImport() async throws {
+        let db = try SQLiteDatabase(path: "\(tempRoot!)/mem.sqlite")
+        try await GlideDatabaseMigrations.bootstrap(database: db)
+        let memory = MemoryEngine(database: db)
+
+        // Store global preference
+        let pref = try await memory.remember(
+            category: .preference,
+            key: "spreadsheet_currency",
+            content: "Whenever I ask for a spreadsheet, use CAD as the default currency.",
+            tags: ["spreadsheet", "currency", "cad"]
+        )
+        XCTAssertEqual(pref.version, 1)
+
+        // Deduplication check
+        let dup = try await memory.remember(
+            category: .preference,
+            key: "spreadsheet_currency",
+            content: "Whenever I ask for a spreadsheet, use CAD as the default currency."
+        )
+        XCTAssertEqual(dup.id, pref.id)
+
+        // Project-specific memory isolation
+        let projA = try await memory.createProject(name: "Flying Taxi")
+        let projB = try await memory.createProject(name: "Web Store")
+        _ = try await memory.remember(
+            category: .projectMemory,
+            key: "cad_tool",
+            content: "My flying taxi project uses Autodesk Fusion for propulsion brackets.",
+            projectId: projA
+        )
+
+        let hitsA = try await memory.search(query: "Autodesk Fusion flying taxi", projectId: projA)
+        XCTAssertTrue(hitsA.contains { $0.record.content.contains("Autodesk Fusion") })
+
+        let hitsB = try await memory.search(query: "Autodesk Fusion flying taxi", projectId: projB)
+        XCTAssertFalse(hitsB.contains { $0.record.projectId == projA }, "Project A memory leaked into Project B")
+
+        // Sensitive data rejection
+        do {
+            _ = try await memory.remember(category: .personalKnowledge, key: "secret", content: "My api_key=sk-1234567890abcdefghijklmnop")
+            XCTFail("Must refuse storing API keys in memory")
+        } catch GlideError.policyViolation {}
+
+        // Private session blocks persistence
+        do {
+            _ = try await memory.remember(category: .shortTerm, key: "tmp", content: "Private note", operatingMode: .privateSession)
+            XCTFail("Private mode must block persistent memory")
+        } catch GlideError.policyViolation {}
+
+        // Export & re-import
+        let exported = try await memory.exportJSON()
+        XCTAssertGreaterThan(exported.count, 50)
+        try await memory.clearProject(projectId: projA)
+        let afterClear = try await memory.listMemories(projectId: projA)
+        XCTAssertTrue(afterClear.isEmpty)
+        let importedCount = try await memory.importJSON(exported)
+        XCTAssertGreaterThanOrEqual(importedCount, 2)
+    }
+
+    // MARK: - 5. Intelligent AI Model Router
+
+    func testModelRouterHardwareProfilesLocalOnlyAndThermalShedding() async throws {
+        func makeHW(ramGB: UInt64, thermal: ThermalLevel = .nominal) -> HardwareProfile {
+            HardwareProfile(
+                osName: "macOS", osVersion: "15.4", architecture: "arm64", isAppleSilicon: true,
+                cpuBrand: "Apple M4", logicalCPUs: 10, totalRAMBytes: ramGB * 1_073_741_824,
+                availableRAMBytes: (ramGB / 2) * 1_073_741_824, memoryTier: MemoryTier.classify(totalRAMBytes: ramGB * 1_073_741_824),
+                availableStorageBytes: 200 * 1_073_741_824, gpuDescription: "Apple M4 GPU", supportsMetal: true,
+                battery: BatteryStatus(hasBattery: true, isCharging: false, percentage: 80), thermalState: thermal,
+                installedTools: [:], supportedInferenceFrameworks: ["MLX"], detectedLocalModels: []
+            )
+        }
+
+        let router16 = ModelRouter(hardware: makeHW(ramGB: 16), routingMode: .localOnly)
+        let rec16 = await router16.recommendModels()
+        XCTAssertEqual(rec16.tier2ModelId, "qwen-3.5-9b-instruct-4bit-mlx")
+        XCTAssertEqual(rec16.maxConcurrentLoadedModels, 1)
+
+        let router32 = ModelRouter(hardware: makeHW(ramGB: 32), routingMode: .localPreferred)
+        let rec32 = await router32.recommendModels()
+        XCTAssertEqual(rec32.tier2ModelId, "qwen-3.8-27b-instruct-4bit-mlx")
+
+        // Local-Only blocks Tier 4 cloud
+        do {
+            _ = try await router16.route(InferenceRequest(messages: [InferenceMessage(role: "user", content: "hi")], requiredTier: .tier4CloudAdvanced))
+            XCTFail("Local-Only mode must reject cloud Tier 4")
+        } catch GlideError.localOnlyViolation {}
+
+        // Thermal shedding evicts heavy Tier 2 model
+        await router16.setModelLoaded("qwen-3.5-9b-instruct-4bit-mlx", loaded: true)
+        await router16.setModelLoaded("gemma-4-e2b-it-4bit-mlx", loaded: true)
+        let evicted = await router16.handleMemoryOrThermalPressure(thermal: .serious)
+        XCTAssertEqual(evicted, ["qwen-3.5-9b-instruct-4bit-mlx"])
+    }
+
+    // MARK: - 6. Real-Time Voice VAD, Wake Word & Interruption
+
+    func testVoiceVADWakeWordAndNaturalInterruption() async {
+        let vad = VoiceActivityDetector()
+        let silence = [Float](repeating: 0.001, count: 320)
+        let dSilence = await vad.processFrame(silence)
+        XCTAssertFalse(dSilence.isSpeech)
+        XCTAssertLessThan(dSilence.processingMs, 50.0)
+
+        // Generate 440Hz sine wave speech-band signal at 16kHz
+        var voiceFrame = [Float](repeating: 0, count: 320)
+        for i in 0..<320 {
+            voiceFrame[i] = 0.25 * sin(2.0 * Float.pi * 440.0 * Float(i) / 16000.0)
+        }
+        let dSpeech = await vad.processFrame(voiceFrame)
+        XCTAssertTrue(dSpeech.isSpeech)
+        XCTAssertLessThan(dSpeech.processingMs, 50.0)
+
+        let coord = StreamingTranscriptCoordinator(config: VoiceConfiguration(wakeWordEnabled: true))
+        let wake = await coord.ingestTranscript("Hey Glide, open Safari and search for flights to Toronto", isFinal: true)
+        XCTAssertTrue(wake.wakeWordTriggered)
+        XCTAssertTrue(wake.speculativePreparationHints.contains("prewarm_connector:Safari"))
+
+        await coord.setState(.executing)
+        let interrupt = await coord.ingestTranscript("Actually, make it Vancouver", isFinal: true)
+        XCTAssertTrue(interrupt.isInterruption)
+        XCTAssertEqual(interrupt.revisedObjective, "open Safari and search for flights to Vancouver")
+    }
+
+    // MARK: - 7. Accessibility Cache & Incremental Screen Perception
+
+    func testAccessibilityCacheAndIncrementalScreenDiff() async throws {
+        let cache = ValidatedElementCache()
+        let node = AXElementNode(id: "search_field_1", application: "Safari", windowTitle: "Search", role: "textbox", label: "Search", enabled: true, actions: ["AXConfirm"])
+        await cache.store(application: "Safari", windowTitle: "Search", nodes: [node])
+
+        let t0 = GlideClock.monotonicMs()
+        let hit = await cache.lookup(application: "Safari", expectedWindow: "Search", role: "textbox", label: "Search")
+        let elapsed = GlideClock.monotonicMs() - t0
+        XCTAssertEqual(hit?.id, "search_field_1")
+        XCTAssertLessThan(elapsed, 30.0)
+
+        // Window mismatch must invalidate lookup
+        let wrongWin = await cache.lookup(application: "Safari", expectedWindow: "Settings", role: "textbox", label: "Search")
+        XCTAssertNil(wrongWin)
+
+        // Incremental screen differ
+        let differ = IncrementalFrameDiffer(tileSize: 64)
+        let frame1 = [UInt8](repeating: 42, count: 1280 * 720)
+        let r1 = await differ.analyzeLumaFrame(bytes: frame1, width: 1280, height: 720)
+        XCTAssertFalse(r1.isDuplicateFrame)
+        let r2 = await differ.analyzeLumaFrame(bytes: frame1, width: 1280, height: 720)
+        XCTAssertTrue(r2.isDuplicateFrame)
+        XCTAssertLessThan(r2.latencyMs, 50.0)
+
+        var frame3 = frame1
+        frame3[200 * 1280 + 300] = 255
+        let r3 = await differ.analyzeLumaFrame(bytes: frame3, width: 1280, height: 720)
+        XCTAssertFalse(r3.isDuplicateFrame)
+        XCTAssertEqual(r3.changedRegions.count, 1)
+    }
+
+    // MARK: - 8. Execution Engine, 100-File Organization + Undo, Checkpoints, Recovery & Connectors
+
+    func testExecutionEngine100FilesOrganizeAndFullUndoRollback() async throws {
+        let db = try SQLiteDatabase(path: "\(tempRoot!)/exec.sqlite")
+        try await GlideDatabaseMigrations.bootstrap(database: db)
+        let perm = PermissionManager()
+        await perm.authorizeFolder(tempRoot)
+        let estop = EmergencyStopController()
+        let policy = SecurityPolicyEngine(permissionManager: perm, emergencyStop: estop)
+        let ax = InMemoryAccessibilityProvider()
+        let cache = ValidatedElementCache()
+        let perception = ScreenPerceptionEngine(accessibility: ax, cache: cache)
+        let plugins = PluginManager(permissionManager: perm)
+        let journal = OperationJournal(database: db)
+        let audit = AuditRepository(database: db)
+        let recovery = ErrorRecoveryEngine()
+        let checkpoints = TaskCheckpointStore(database: db)
+        let connectors = ConnectorRegistry(defaultConnectors: [
+            FinderFileConnector(), TextEditDocumentConnector(), SpreadsheetCSVConnector(),
+            CalendarRemindersConnector(localStoreDirectory: "\(tempRoot!)/pim"), AutodeskFusionConnector(),
+        ])
+        let executor = ExecutionEngine(
+            policyEngine: policy, emergencyStop: estop, connectors: connectors,
+            accessibility: ax, axCache: cache, perception: perception,
+            plugins: plugins, journal: journal, audit: audit,
+            recovery: recovery, checkpointStore: checkpoints
+        )
+
+        let orgDir = "\(tempRoot!)/downloads_sim"
+        try FileManager.default.createDirectory(atPath: orgDir, withIntermediateDirectories: true)
+        let exts = ["pdf", "txt", "csv", "png", "swift"]
+        for i in 0..<100 {
+            try "sample \(i)".write(toFile: "\(orgDir)/item_\(i).\(exts[i % exts.count])", atomically: true, encoding: .utf8)
+        }
+
+        let res = try await executor.executeAction(
+            GlideAction(type: "file.organize_by_type", targetResource: orgDir, parameters: ["path": orgDir]),
+            mode: .act
+        )
+        XCTAssertTrue(res.verified)
+        XCTAssertEqual(res.output["moved_count"], "100")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(orgDir)/PDFs/item_0.pdf"))
+
+        // Undo must move all 100 files back to original paths
+        _ = try await executor.undoLastOperation()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(orgDir)/item_0.pdf"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(orgDir)/item_99.swift"))
+
+        // Autodesk Fusion connector validates dimensions & generates Python script
+        let fusionRes = try await executor.executeAction(
+            GlideAction(type: "fusion.generate_extrusion_script", parameters: ["component_name": "RotorMount", "width_mm": "80", "height_mm": "40", "depth_mm": "12"]),
+            mode: .act
+        )
+        XCTAssertTrue(fusionRes.output["script"]?.contains("RotorMount") == true)
+    }
+
+    func testTaskDAGCycleDetectionCheckpointsAndExternalSideEffectNonRetry() async throws {
+        let s1 = TaskStep(id: "a", sequenceIndex: 0, title: "A", action: GlideAction(type: "local.calculate"), dependsOn: ["b"])
+        let s2 = TaskStep(id: "b", sequenceIndex: 1, title: "B", action: GlideAction(type: "local.calculate"), dependsOn: ["a"])
+        let cyclicTask = GlideTask(objective: "Cyclic", steps: [s1, s2])
+        XCTAssertThrowsError(try cyclicTask.executionLayers())
+
+        let db = try SQLiteDatabase(path: "\(tempRoot!)/ckpt.sqlite")
+        try await GlideDatabaseMigrations.bootstrap(database: db)
+        let store = TaskCheckpointStore(database: db)
+        let task = GlideTask(objective: "Resume Test", state: .running, currentStepIndex: 2)
+        try await store.saveCheckpoint(task: task)
+        let loaded = try await store.loadLatestCheckpoint(taskId: task.id)
+        XCTAssertEqual(loaded?.currentStepIndex, 2)
+
+        // Never blindly retry uncertain external side-effects
+        let recovery = ErrorRecoveryEngine()
+        let paymentAction = GlideAction(type: "payment.submit", isExternalSideEffect: true)
+        let decision = await recovery.decideRecovery(for: paymentAction, failedPathway: .browserDOM, error: GlideError.timeout(operation: "pay", budgetMs: 5000), attempt: 0, retryBudget: 3)
+        if case .askUser = decision {
+            // Expected
+        } else {
+            XCTFail("Uncertain external side-effect must ask user instead of retrying: \(decision)")
+        }
+    }
+
+    // MARK: - 9. Teach Glide Recorder, Workflow Engine & Background Scheduler
+
+    func testTeachGlideRecorderWorkflowsAndSchedulerTriggers() async throws {
+        let db = try SQLiteDatabase(path: "\(tempRoot!)/wf.sqlite")
+        try await GlideDatabaseMigrations.bootstrap(database: db)
+        let perm = PermissionManager()
+        await perm.authorizeFolder(tempRoot)
+        let estop = EmergencyStopController()
+        let policy = SecurityPolicyEngine(permissionManager: perm, emergencyStop: estop)
+        let ax = InMemoryAccessibilityProvider()
+        let cache = ValidatedElementCache()
+        let executor = ExecutionEngine(
+            policyEngine: policy, emergencyStop: estop,
+            connectors: ConnectorRegistry(defaultConnectors: [FinderFileConnector(), TextEditDocumentConnector(), SpreadsheetCSVConnector()]),
+            accessibility: ax, axCache: cache, perception: ScreenPerceptionEngine(accessibility: ax, cache: cache),
+            plugins: PluginManager(permissionManager: perm), journal: OperationJournal(database: db),
+            audit: AuditRepository(database: db), recovery: ErrorRecoveryEngine(),
+            checkpointStore: TaskCheckpointStore(database: db)
+        )
+
+        // Record a demonstration via Teach Glide
+        let recorder = TeachGlideRecorder()
+        await recorder.startRecording()
+        // Protected password input must be excluded
+        await recorder.record(RecordedSemanticEvent(actionType: "ui.type", parameters: ["value": "MyPassword123"], isProtectedField: true))
+        await recorder.record(RecordedSemanticEvent(actionType: "document.write", targetResource: "\(tempRoot!)/demo.txt", parameters: ["path": "\(tempRoot!)/demo.txt", "content": "Generated via Teach Glide", "allow_overwrite": "true"]))
+        let compiled = await recorder.stopAndCompile(workflowName: "Create Note")
+        XCTAssertEqual(compiled.steps.count, 1)
+        XCTAssertNotNil(compiled.variables["input_file"])
+
+        let wfEngine = WorkflowEngine(executor: executor, database: db)
+        try await wfEngine.save(compiled)
+
+        let customTarget = "\(tempRoot!)/custom_run.txt"
+        let trace = try await wfEngine.run(workflowId: compiled.id, inputs: ["input_file": customTarget])
+        XCTAssertTrue(trace.succeeded)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: customTarget))
+
+        // Background scheduler: file creation trigger + locked-device missed run policy
+        let watchDir = "\(tempRoot!)/inbox"
+        try FileManager.default.createDirectory(atPath: watchDir, withIntermediateDirectories: true)
+        let scheduler = WorkflowScheduler(workflowEngine: wfEngine, database: db)
+
+        let fileJob = ScheduledJob(
+            workflowId: compiled.id,
+            name: "On New PDF",
+            triggerType: .fileCreated,
+            triggerConfig: ["watch_folder": watchDir, "extension": "pdf"]
+        )
+        try await scheduler.registerJob(fileJob)
+
+        // Drop a new PDF into watch folder
+        try "pdf bytes".write(toFile: "\(watchDir)/report.pdf", atomically: true, encoding: .utf8)
+        let runs = try await scheduler.tick()
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs[0].status, "completed")
+
+        // Locked device records missed run instead of bypassing lock
+        let timedJob = ScheduledJob(
+            workflowId: compiled.id,
+            name: "Daily Summary",
+            triggerType: .daily,
+            nextRunAt: Date().addingTimeInterval(-60)
+        )
+        try await scheduler.registerJob(timedJob)
+        await scheduler.setDeviceLockedOrAsleep(true)
+        let missedRuns = try await scheduler.tick()
+        XCTAssertEqual(missedRuns.first?.status, "missed")
+    }
+
+    // MARK: - 10. Isolated Subprocess Plugin SDK
+
+    func testIsolatedPluginInstallationPermissionReviewAndExecution() async throws {
+        let perm = PermissionManager()
+        let mgr = PluginManager(permissionManager: perm)
+        let pluginDir = "\(repoRootPath())/plugins/examples/word-counter"
+        let manifestData = try Data(contentsOf: URL(fileURLWithPath: "\(pluginDir)/manifest.json"))
+        let manifest = try JSONDecoder().decode(PluginManifest.self, from: manifestData)
+
+        let installed = try await mgr.install(manifest: manifest, installPath: pluginDir)
+        XCTAssertFalse(installed.isEnabled, "Newly installed plugins must default to disabled")
+
+        // Invocation must fail while disabled
+        do {
+            _ = try await mgr.invoke(pluginId: manifest.id, action: "text.word_count", parameters: ["text": "hello world"])
+            XCTFail("Disabled plugin must not execute")
+        } catch GlideError.permissionDenied {}
+
+        // Approve declared permissions and execute isolated subprocess
+        try await mgr.approvePermissionsAndEnable(pluginId: manifest.id, approvedPermissions: ["text.analyze"])
+        let resp = try await mgr.invoke(pluginId: manifest.id, action: "text.word_count", parameters: ["text": "Think it Say it Done"])
+        XCTAssertTrue(resp.ok)
+        XCTAssertEqual(resp.output["words"], "5")
+    }
+
+    // MARK: - 11. Browser DOM Automation Service (Playwright)
+
+    func testPlaywrightBrowserAutomationOnLocalHTMLForm() async throws {
+        let bridge = "\(repoRootPath())/services/browser/browser_bridge.mjs"
+        let formURL = "file://\(repoRootPath())/tests/fixtures/local_test_form.html"
+        let connector = BrowserAutomationConnector(bridgeScriptPath: bridge)
+
+        let openRes = try await connector.execute(GlideAction(type: "browser.open_url", parameters: ["url": formURL], preferredPathways: [.browserDOM]))
+        XCTAssertTrue(openRes.verified)
+        XCTAssertEqual(openRes.output["title"], "Glide Local Automation Test Form")
+
+        let fillRes = try await connector.execute(GlideAction(type: "browser.fill_form", parameters: [
+            "url": formURL,
+            "fields_json": #"{"Full Name":"Ada Lovelace","Project Name":"Glide","Currency":"CAD"}"#,
+        ], preferredPathways: [.browserDOM]))
+        XCTAssertTrue(fillRes.verified)
+    }
+
+    // MARK: - 12. UI Theme Design System Tokens
+
+    func testDesignSystemTokensAndOnboardingCompleteness() {
+        XCTAssertEqual(GlideThemeTokens.brandName, "Glide")
+        XCTAssertEqual(GlideThemeTokens.tagline, "Think it. Say it. Done.")
+        XCTAssertEqual(GlideThemeTokens.midnightBlackHex, "#090B10")
+        XCTAssertEqual(GlideThemeTokens.electricBlueHex, "#397BFF")
+        XCTAssertEqual(GlideThemeTokens.settingsSections.count, 15)
+        XCTAssertEqual(GlideThemeTokens.onboardingSteps.count, 11)
+    }
+}

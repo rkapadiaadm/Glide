@@ -1,0 +1,11 @@
+{
+  "name": "glide-browser-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Isolated Playwright DOM automation service for Project Glide",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "playwright-core": "^1.50.0"
+  }
+}
