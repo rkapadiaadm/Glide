@@ -1084,12 +1084,25 @@ public struct NativeAppControlConnector: ApplicationConnector {
                     throw GlideError.resourceNotFound("Folder or file '\(path)' does not exist.")
                 }
             }
+            let explicitBrowser = (action.parameters["app_name"] ?? (action.targetApp != "Finder" ? action.targetApp : nil))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             #if os(macOS)
+            let display = scheme == "file" ? url.lastPathComponent : (url.host ?? rawURL)
+            if scheme != "file", let browser = explicitBrowser, !browser.isEmpty {
+                let exitCode = try await Self.runOpenAsync(arguments: ["-a", browser, rawURL])
+                guard exitCode == 0 else {
+                    throw GlideError.executionFailed(pathway: .nativeAPI, message: "Couldn't open '\(display)' in \(browser).")
+                }
+                return ActionResult(
+                    actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
+                    summary: "Opened \(display) in \(browser).", output: ["url": rawURL, "app": browser],
+                    durationMs: GlideClock.monotonicMs() - start, verified: true
+                )
+            }
             let opened = await MainActor.run { NSWorkspace.shared.open(url) }
             guard opened else {
                 throw GlideError.executionFailed(pathway: .nativeAPI, message: "macOS could not open '\(rawURL)'.")
             }
-            let display = scheme == "file" ? url.lastPathComponent : (url.host ?? rawURL)
             return ActionResult(
                 actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
                 summary: "Opened \(display).", output: ["url": rawURL],
@@ -1144,7 +1157,7 @@ public struct NativeAppControlConnector: ApplicationConnector {
                 durationMs: GlideClock.monotonicMs() - start, verified: true
             )
         }
-        let exitCode = try await Self.runOpenAppAsync(appName: appName)
+        let exitCode = try await Self.runOpenAsync(arguments: ["-a", appName])
         guard exitCode == 0 else {
             throw GlideError.resourceNotFound("Couldn't find an app named '\(appName)' on this Mac.")
         }
@@ -1159,11 +1172,11 @@ public struct NativeAppControlConnector: ApplicationConnector {
     }
 
     #if os(macOS)
-    private static func runOpenAppAsync(appName: String) async throws -> Int32 {
+    private static func runOpenAsync(arguments: [String]) async throws -> Int32 {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = ["-a", appName]
+            process.arguments = arguments
             process.standardOutput = Pipe()
             process.standardError = Pipe()
             process.terminationHandler = { proc in

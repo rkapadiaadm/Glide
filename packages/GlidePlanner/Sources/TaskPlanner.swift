@@ -426,8 +426,8 @@ public actor TaskPlanner {
             let safeObjective = String(objective.prefix(16_000))
             let systemPrompt = """
             You are Glide's Task Planner. If the user is requesting desktop actions, convert the request into a JSON object:
-            {"steps":[{"id":"s1","title":"...","action_type":"app.open|app.open_url|app.quit|file.create_folder|document.write|spreadsheet.write|reminders.create|calendar.create_event|local.calculate|browser.open_url","target_app":"Finder","target_resource":"...","parameters":{},"depends_on":[]}]}
-            Parameter hints: app.open/app.quit use {"app_name":"Notes"}; app.open_url uses {"url":"https://..."} to open websites in the user's browser or local file:// folders in Finder.
+            {"steps":[{"id":"s1","title":"...","action_type":"app.open|app.open_url|app.quit|file.create_folder|document.write|spreadsheet.write|reminders.create|calendar.create_event|local.calculate","target_app":"Finder","target_resource":"...","parameters":{},"depends_on":[]}]}
+            Parameter hints: app.open/app.quit use {"app_name":"Notes"}; app.open_url uses {"url":"https://..."} (and optional "app_name":"Google Chrome" when the user specifies a browser) to open websites in the user's real browser or local file:// folders in Finder.
             If the user is asking a general question that requires no computer actions, return {"steps":[]}.
             Never emit raw shell commands. Return valid JSON only.
             """
@@ -500,11 +500,18 @@ public actor TaskPlanner {
         var maxRisk: RiskLevel = .low
         var reqPerms: [String] = []
         for (idx, dto) in envelope.steps.prefix(25).enumerated() {
+            // Route LLM-emitted browser.open_url to native app.open_url so websites open visibly in the user's browser
+            let normalizedType = dto.action_type == "browser.open_url" ? "app.open_url" : dto.action_type
+            var normalizedParams = dto.parameters ?? [:]
+            if normalizedType == "app.open_url", normalizedParams["app_name"] == nil,
+               let targetApp = dto.target_app, !targetApp.isEmpty, targetApp != "Finder" {
+                normalizedParams["app_name"] = targetApp
+            }
             let action = GlideAction(
-                type: dto.action_type,
+                type: normalizedType,
                 targetApp: dto.target_app,
                 targetResource: dto.target_resource,
-                parameters: dto.parameters ?? [:],
+                parameters: normalizedParams,
                 preferredPathways: [.nativeAPI, .deterministicLocal, .browserDOM, .semanticAccessibility],
                 trust: trust
             )
@@ -517,7 +524,7 @@ public actor TaskPlanner {
                 title: dto.title,
                 action: action,
                 dependsOn: dto.depends_on ?? [],
-                expectedOutcome: "Verified \(dto.action_type)",
+                expectedOutcome: "Verified \(normalizedType)",
                 verificationCondition: "verified == true",
                 riskLevel: risk
             ))

@@ -845,7 +845,11 @@ public struct FloatingCommandBarView: View {
                     .overlay(GlideWindowDragHandle())
                     .help("Drag to move Glide")
 
-                TextField("Ask or command Glide…", text: $viewModel.commandInput)
+                TextField(
+                    "",
+                    text: $viewModel.commandInput,
+                    prompt: Text("Ask or command Glide…").foregroundColor(.glideSoftWhite.opacity(0.45))
+                )
                     .textFieldStyle(.plain)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundColor(.glideSoftWhite)

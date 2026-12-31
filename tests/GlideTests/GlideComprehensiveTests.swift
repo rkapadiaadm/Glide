@@ -1371,6 +1371,31 @@ srv.handle_request()
         // Compound commands defer to planner / LLM
         XCTAssertNil(engine.recognize("open Safari and Notes"))
         XCTAssertNil(engine.recognize("open Notes then write a summary"))
+
+        // Browser-qualified website opens ("open Facebook on Chrome", "open airbnb in Safari")
+        let fbChrome = engine.recognize("open Facebook on Chrome")
+        XCTAssertEqual(fbChrome?.proposedAction?.type, "app.open_url")
+        XCTAssertEqual(fbChrome?.proposedAction?.parameters["url"], "https://www.facebook.com")
+        XCTAssertEqual(fbChrome?.proposedAction?.parameters["app_name"], "Google Chrome")
+        XCTAssertEqual(fbChrome?.proposedAction?.targetApp, "Google Chrome")
+
+        let airbnbSafari = engine.recognize("open airbnb in Safari")
+        XCTAssertEqual(airbnbSafari?.proposedAction?.type, "app.open_url")
+        XCTAssertEqual(airbnbSafari?.proposedAction?.parameters["url"], "https://www.airbnb.com")
+        XCTAssertEqual(airbnbSafari?.proposedAction?.parameters["app_name"], "Safari")
+
+        // LLM-emitted browser.open_url is normalized to native app.open_url
+        let llmJSON = """
+        {"steps":[{"id":"s1","title":"Open Facebook","action_type":"browser.open_url","target_app":"Google Chrome","target_resource":"https://www.facebook.com","parameters":{"url":"https://www.facebook.com"},"depends_on":[]}]}
+        """
+        let normalizedTask = TaskPlanner.parseStructuredLLMPlan(
+            rawText: llmJSON,
+            objective: "open facebook on chrome",
+            mode: .act,
+            trust: .userDirect
+        )
+        XCTAssertEqual(normalizedTask?.steps.first?.action.type, "app.open_url")
+        XCTAssertEqual(normalizedTask?.steps.first?.action.parameters["app_name"], "Google Chrome")
     }
 
     // MARK: - 26. UserDirect App Lifecycle Policy & Untrusted Isolation

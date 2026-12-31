@@ -45,6 +45,7 @@ public struct IntentMatch: Sendable, Equatable {
 /// with zero LLM calls (Section 6 & 8A).
 public struct DeterministicIntentEngine: Sendable {
     private let appAliases: [String: String]
+    private let browserAliases: [String: String]
     private let websiteAliases: [String: String]
 
     public init(customAliases: [String: String] = [:]) {
@@ -117,11 +118,29 @@ public struct DeterministicIntentEngine: Sendable {
             defaults[k.lowercased()] = v
         }
         self.appAliases = defaults
+        self.browserAliases = [
+            "safari": "Safari",
+            "chrome": "Google Chrome",
+            "google chrome": "Google Chrome",
+            "firefox": "Firefox",
+            "arc": "Arc",
+            "brave": "Brave Browser",
+            "brave browser": "Brave Browser",
+            "edge": "Microsoft Edge",
+            "microsoft edge": "Microsoft Edge",
+            "opera": "Opera",
+            "vivaldi": "Vivaldi",
+            "orion": "Orion",
+        ]
         self.websiteAliases = [
             "youtube": "https://www.youtube.com",
             "google": "https://www.google.com",
             "gmail": "https://mail.google.com",
             "github": "https://github.com",
+            "facebook": "https://www.facebook.com",
+            "fb": "https://www.facebook.com",
+            "instagram": "https://www.instagram.com",
+            "tiktok": "https://www.tiktok.com",
             "netflix": "https://www.netflix.com",
             "reddit": "https://www.reddit.com",
             "x": "https://x.com",
@@ -130,10 +149,26 @@ public struct DeterministicIntentEngine: Sendable {
             "amazon": "https://www.amazon.com",
             "wikipedia": "https://www.wikipedia.org",
             "chatgpt": "https://chatgpt.com",
+            "claude": "https://claude.ai",
+            "gemini": "https://gemini.google.com",
+            "twitch": "https://www.twitch.tv",
+            "pinterest": "https://www.pinterest.com",
+            "ebay": "https://www.ebay.com",
+            "walmart": "https://www.walmart.com",
+            "icloud": "https://www.icloud.com",
+            "outlook": "https://outlook.live.com",
+            "bing": "https://www.bing.com",
+            "yahoo": "https://www.yahoo.com",
+            "duckduckgo": "https://duckduckgo.com",
+            "stackoverflow": "https://stackoverflow.com",
+            "stack overflow": "https://stackoverflow.com",
+            "canva": "https://www.canva.com",
             "google maps": "https://maps.google.com",
             "google drive": "https://drive.google.com",
             "google docs": "https://docs.google.com",
             "google sheets": "https://sheets.google.com",
+            "google meet": "https://meet.google.com",
+            "google calendar": "https://calendar.google.com",
         ]
     }
 
@@ -411,17 +446,20 @@ public struct DeterministicIntentEngine: Sendable {
             "search for ",
         ]
         if let matchedPrefix = webSearchPrefixes.first(where: { lower.hasPrefix($0) }) {
-            let query = String(cleaned.dropFirst(matchedPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawQuery = String(cleaned.dropFirst(matchedPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let (query, browserName) = extractBrowserQualifier(from: rawQuery)
             if !query.isEmpty {
                 let encoded = Self.urlQueryEncode(query)
                 let url = matchedPrefix == "search youtube for "
                     ? "https://www.youtube.com/results?search_query=\(encoded)"
                     : "https://www.google.com/search?q=\(encoded)"
+                var params: [String: String] = ["url": url]
+                if let browserName { params["app_name"] = browserName }
                 return finish(.openWebsite(url: url), action: GlideAction(
                     type: "app.open_url",
-                    targetApp: nil,
+                    targetApp: browserName,
                     targetResource: url,
-                    parameters: ["url": url],
+                    parameters: params,
                     preferredPathways: [.nativeAPI, .deterministicLocal],
                     trust: trust
                 ))
@@ -452,7 +490,7 @@ public struct DeterministicIntentEngine: Sendable {
             }
         }
 
-        // 12. Open website, folder, or application
+        // 12. Open website, folder, or application (including "open Facebook on Chrome")
         let openPrefixes = ["open up ", "open ", "launch ", "start ", "go to ", "switch to "]
         if openPrefixes.contains(where: { lower.hasPrefix($0) }) {
             let isSwitch = lower.hasPrefix("switch to ")
@@ -464,10 +502,24 @@ public struct DeterministicIntentEngine: Sendable {
                 return nil
             }
 
-            let stripped = stripTargetDecorators(rawTarget)
+            let (browserStrippedTarget, requestedBrowser) = extractBrowserQualifier(from: rawTarget)
+            let stripped = stripTargetDecorators(browserStrippedTarget)
             let target = stripped.cleaned
             let targetLower = target.lowercased()
             guard !target.isEmpty else { return nil }
+
+            func makeOpenURL(_ url: String) -> IntentMatch {
+                var params: [String: String] = ["url": url]
+                if let requestedBrowser { params["app_name"] = requestedBrowser }
+                return finish(.openWebsite(url: url), action: GlideAction(
+                    type: "app.open_url",
+                    targetApp: requestedBrowser,
+                    targetResource: url,
+                    parameters: params,
+                    preferredPathways: [.nativeAPI, .deterministicLocal],
+                    trust: trust
+                ))
+            }
 
             // Check website URL or domain first
             if targetLower.hasPrefix("http://") || targetLower.hasPrefix("https://") ||
@@ -475,30 +527,23 @@ public struct DeterministicIntentEngine: Sendable {
                 let normalizedURL = (targetLower.hasPrefix("http://") || targetLower.hasPrefix("https://"))
                     ? target
                     : "https://\(target)"
-                return finish(.openWebsite(url: normalizedURL), action: GlideAction(
-                    type: "app.open_url",
-                    targetApp: nil,
-                    targetResource: normalizedURL,
-                    parameters: ["url": normalizedURL],
-                    preferredPathways: [.nativeAPI, .deterministicLocal],
-                    trust: trust
-                ))
+                return makeOpenURL(normalizedURL)
             }
 
-            // Check named website aliases (e.g. "open youtube", "go to github")
+            // Check named website aliases (e.g. "open youtube", "open facebook on chrome")
             if !stripped.explicitApp, let siteURL = websiteAliases[targetLower] {
-                return finish(.openWebsite(url: siteURL), action: GlideAction(
-                    type: "app.open_url",
-                    targetApp: nil,
-                    targetResource: siteURL,
-                    parameters: ["url": siteURL],
-                    preferredPathways: [.nativeAPI, .deterministicLocal],
-                    trust: trust
-                ))
+                return makeOpenURL(siteURL)
+            }
+
+            // When user explicitly specifies a browser ("open airbnb on chrome"), treat a single-word target as https://www.<word>.com
+            if requestedBrowser != nil, !targetLower.contains(" "),
+               targetLower.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) {
+                return makeOpenURL("https://www.\(targetLower).com")
             }
 
             // Check well-known user folder aliases (e.g. "open downloads", "open desktop")
-            if !stripped.explicitApp, let folderURL = Self.resolveFolderAlias(targetLower, explicitFolder: stripped.explicitFolder) {
+            if requestedBrowser == nil, !stripped.explicitApp,
+               let folderURL = Self.resolveFolderAlias(targetLower, explicitFolder: stripped.explicitFolder) {
                 return finish(.openWebsite(url: folderURL), action: GlideAction(
                     type: "app.open_url",
                     targetApp: "Finder",
@@ -535,6 +580,25 @@ public struct DeterministicIntentEngine: Sendable {
         }
 
         return nil
+    }
+
+    /// Parses trailing browser qualifiers such as "Facebook on Chrome", "youtube in Safari", or "github.com using Arc".
+    private func extractBrowserQualifier(from raw: String) -> (subject: String, browser: String?) {
+        let lower = raw.lowercased()
+        let connectors = [" on ", " in ", " using ", " with "]
+        for connector in connectors {
+            if let range = lower.range(of: connector, options: .backwards) {
+                let candidateRaw = String(raw[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidateStripped = stripTargetDecorators(candidateRaw).cleaned.lowercased()
+                if let canonicalBrowser = browserAliases[candidateStripped] {
+                    let subject = String(raw[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !subject.isEmpty {
+                        return (subject, canonicalBrowser)
+                    }
+                }
+            }
+        }
+        return (raw, nil)
     }
 
     private func stripPolitenessPrefixes(_ text: String) -> String {
