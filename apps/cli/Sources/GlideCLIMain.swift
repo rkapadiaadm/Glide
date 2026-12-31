@@ -83,6 +83,9 @@ struct GlideCLI {
             SpreadsheetCSVConnector(),
             CalendarRemindersConnector(),
             AutodeskFusionConnector(),
+            BlenderConnector(),
+            VideoEditingConnector(),
+            AppleScriptShortcutsConnector(),
             BrowserAutomationConnector(bridgeScriptPath: "\(repoRoot)/services/browser/browser_bridge.mjs"),
             NativeAppControlConnector(),
         ])

@@ -11,6 +11,7 @@ import SwiftUI
 final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var commandPanel: NSPanel?
+    private var guidanceOverlayPanel: NSPanel?
     private var dashboardWindow: NSWindow?
     private var globalKeyMonitor: Any?
     private let viewModel = GlideAppViewModel()
@@ -19,7 +20,8 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         setupMenuBar()
         setupFloatingCommandBar()
-        setupGlobalEmergencyStopMonitor()
+        setupGuidanceOverlayPanel()
+        setupGlobalShortcuts()
         showFloatingCommandBar()
     }
 
@@ -40,7 +42,7 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupFloatingCommandBar() {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 96),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 112),
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -59,20 +61,42 @@ final class GlideMacAppDelegate: NSObject, NSApplicationDelegate {
         panel.contentView = NSHostingView(rootView: rootView)
         if let screen = NSScreen.main {
             let x = screen.visibleFrame.midX - 320
-            let y = screen.visibleFrame.maxY - 128
+            let y = screen.visibleFrame.maxY - 140
             panel.setFrameOrigin(NSPoint(x: x, y: y))
         }
         self.commandPanel = panel
     }
 
-    private func setupGlobalEmergencyStopMonitor() {
-        // Command + Control + Option + '.' emergency stop monitor (avoids macOS Force Quit Cmd+Opt+Esc)
+    private func setupGuidanceOverlayPanel() {
+        guard let screen = NSScreen.main else { return }
+        let overlay = NSPanel(
+            contentRect: screen.frame,
+            styleMask: [.nonactivatingPanel, .borderless],
+            backing: .buffered,
+            defer: false
+        )
+        overlay.isFloatingPanel = true
+        overlay.level = .screenSaver
+        overlay.backgroundColor = .clear
+        overlay.isOpaque = false
+        overlay.ignoresMouseEvents = true
+        overlay.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        overlay.contentView = NSHostingView(rootView: GuidanceOverlayCanvasView(viewModel: viewModel))
+        self.guidanceOverlayPanel = overlay
+    }
+
+    private func setupGlobalShortcuts() {
+        // Command + Control + Option + '.' => Emergency Stop; Option + Space => Toggle Floating Command Bar
         let vm = viewModel
-        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection([.command, .control, .option])
             if flags == [.command, .control, .option], event.charactersIgnoringModifiers == "." {
                 Task { @MainActor in
                     vm.triggerEmergencyStop()
+                }
+            } else if flags == [.option], event.charactersIgnoringModifiers == " " {
+                Task { @MainActor in
+                    self?.toggleFloatingCommandBar()
                 }
             }
         }

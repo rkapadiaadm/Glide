@@ -114,7 +114,8 @@ let package = Package(
             dependencies: [
                 "GlideCore", "GlideSecurity", "GlideMemory", "GlideModels",
                 "GlideVoice", "GlidePlanner", "GlideExecutor", "GlideWorkflows",
-                "GlideScheduler", "GlideDiagnostics", "GlidePerception", "GlidePlugins"
+                "GlideScheduler", "GlideDiagnostics", "GlidePerception", "GlidePlugins",
+                "GlideConnectors", "GlideAccessibility"
             ],
             path: "packages/GlideUI/Sources"
         ),

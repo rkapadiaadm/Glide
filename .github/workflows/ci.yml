@@ -29,6 +29,9 @@ jobs:
       - name: Build All Swift Targets (including macOS SwiftUI/AppKit GlideApp)
         run: swift build
 
+      - name: Run Rust Accelerator Kernel Tests (Release)
+        run: cargo test --release --manifest-path native/glide-accel/Cargo.toml
+
       - name: Run Automated Test Suite
         run: swift test
 
@@ -66,6 +69,9 @@ jobs:
           cd services/browser
           npm ci --no-audit --no-fund
           npx playwright install chromium
+
+      - name: Run Rust Accelerator Kernel Tests (Release)
+        run: cargo test --release --manifest-path native/glide-accel/Cargo.toml
 
       - name: Build & Test Core Packages
         run: |

@@ -280,6 +280,58 @@ public actor ScreenPerceptionEngine {
 public final class MacOSScreenCaptureProvider: Sendable {
     public init() {}
 
+    public func hasScreenRecordingPermission() -> Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
+    public func requestScreenRecordingPermission() -> Bool {
+        CGRequestScreenCaptureAccess()
+    }
+
+    /// Captures the primary display via ScreenCaptureKit while automatically excluding Glide's own windows/overlays.
+    public func captureDisplayExcludingGlide() async throws -> CGImage {
+        guard CGPreflightScreenCaptureAccess() else {
+            throw GlideError.permissionDenied(
+                scope: "macOS Screen Recording",
+                capability: "ScreenCaptureKit",
+                reason: "Grant Glide permission in System Settings > Privacy & Security > Screen & System Audio Recording."
+            )
+        }
+        let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = shareable.displays.first else {
+            throw GlideError.resourceNotFound("No active display available for ScreenCaptureKit.")
+        }
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let excludedApps = shareable.applications.filter { $0.processID == selfPID }
+        let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+        let config = SCStreamConfiguration()
+        config.width = min(display.width, 1920)
+        config.height = min(display.height, 1080)
+        config.showsCursor = false
+        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    }
+
+    /// Converts a CGImage into a compact 8-bit grayscale buffer for <5ms IncrementalFrameDiffer tile analysis.
+    public func extractLumaBytes(from image: CGImage, targetWidth: Int = 640, targetHeight: Int = 360) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: targetWidth * targetHeight)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        bytes.withUnsafeMutableBytes { rawPtr in
+            if let ctx = CGContext(
+                data: rawPtr.baseAddress,
+                width: targetWidth,
+                height: targetHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: targetWidth,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) {
+                ctx.interpolationQuality = .low
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+            }
+        }
+        return bytes
+    }
+
     public func recognizeText(in image: CGImage) throws -> [ScreenElement] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .fast

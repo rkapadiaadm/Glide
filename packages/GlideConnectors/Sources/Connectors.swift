@@ -691,6 +691,7 @@ public struct CalendarRemindersConnector: ApplicationConnector {
     public let connectorId = "calendar_reminders"
     public let displayName = "Calendar & Reminders"
     private let localStoreDirectory: String
+    private let useNativeEventKit: Bool
 
     public var capabilities: [ConnectorCapability] {
         [
@@ -700,8 +701,9 @@ public struct CalendarRemindersConnector: ApplicationConnector {
         ]
     }
 
-    public init(localStoreDirectory: String = NSTemporaryDirectory() + "/glide_pim") {
+    public init(localStoreDirectory: String = NSTemporaryDirectory() + "/glide_pim", useNativeEventKit: Bool = true) {
         self.localStoreDirectory = localStoreDirectory
+        self.useNativeEventKit = useNativeEventKit
     }
 
     public func canHandle(actionType: String) -> Bool {
@@ -717,6 +719,25 @@ public struct CalendarRemindersConnector: ApplicationConnector {
         case "reminders.create":
             let title = action.parameters["title"] ?? "Untitled Reminder"
             let due = action.parameters["due"] ?? ""
+            #if os(macOS)
+            if useNativeEventKit && EKEventStore.authorizationStatus(for: .reminder) == .fullAccess {
+                let store = EKEventStore()
+                let reminder = EKReminder(eventStore: store)
+                reminder.title = title
+                reminder.calendar = store.defaultCalendarForNewReminders()
+                try store.save(reminder, commit: true)
+                return ActionResult(
+                    actionId: action.id,
+                    succeeded: true,
+                    pathwayUsed: .nativeAPI,
+                    summary: "Created macOS Reminder via EventKit: '\(title)'.",
+                    output: ["id": reminder.calendarItemIdentifier, "title": title, "backend": "EventKit"],
+                    durationMs: GlideClock.monotonicMs() - start,
+                    verified: true,
+                    reversible: false
+                )
+            }
+            #endif
             let id = UUID().uuidString
             let record: [String: String] = ["id": id, "title": title, "due": due, "created_at": GlideClock.nowISO8601()]
             let path = (localStoreDirectory as NSString).appendingPathComponent("reminder_\(id).json")
@@ -727,7 +748,7 @@ public struct CalendarRemindersConnector: ApplicationConnector {
                 succeeded: true,
                 pathwayUsed: .nativeAPI,
                 summary: "Created reminder: '\(title)'.",
-                output: ["id": id, "title": title, "path": path],
+                output: ["id": id, "title": title, "path": path, "backend": "local_store"],
                 durationMs: GlideClock.monotonicMs() - start,
                 verified: fm.fileExists(atPath: path),
                 reversible: true,
@@ -737,6 +758,28 @@ public struct CalendarRemindersConnector: ApplicationConnector {
         case "calendar.create_event":
             let title = action.parameters["title"] ?? "Untitled Event"
             let startISO = action.parameters["start"] ?? GlideClock.nowISO8601()
+            #if os(macOS)
+            if useNativeEventKit && EKEventStore.authorizationStatus(for: .event) == .fullAccess {
+                let store = EKEventStore()
+                let event = EKEvent(eventStore: store)
+                event.title = title
+                let startDate = GlideClock.parseISO8601(startISO) ?? Date().addingTimeInterval(3600)
+                event.startDate = startDate
+                event.endDate = startDate.addingTimeInterval(3600)
+                event.calendar = store.defaultCalendarForNewEvents
+                try store.save(event, span: .thisEvent, commit: true)
+                return ActionResult(
+                    actionId: action.id,
+                    succeeded: true,
+                    pathwayUsed: .nativeAPI,
+                    summary: "Created macOS Calendar event via EventKit: '\(title)'.",
+                    output: ["id": event.eventIdentifier ?? "", "title": title, "backend": "EventKit"],
+                    durationMs: GlideClock.monotonicMs() - start,
+                    verified: true,
+                    reversible: false
+                )
+            }
+            #endif
             let id = UUID().uuidString
             let ics = """
             BEGIN:VCALENDAR
@@ -756,7 +799,7 @@ public struct CalendarRemindersConnector: ApplicationConnector {
                 succeeded: true,
                 pathwayUsed: .nativeAPI,
                 summary: "Prepared calendar event '\(title)'.",
-                output: ["id": id, "title": title, "ics_path": path],
+                output: ["id": id, "title": title, "ics_path": path, "backend": "ics_store"],
                 durationMs: GlideClock.monotonicMs() - start,
                 verified: fm.fileExists(atPath: path),
                 reversible: true,

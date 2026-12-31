@@ -175,8 +175,11 @@ public actor InMemoryAccessibilityProvider: AccessibilityProvider {
 }
 
 #if os(macOS)
-/// Native macOS Accessibility provider wrapping AXUIElement APIs.
+/// Native macOS Accessibility provider wrapping live AXUIElement handles for real semantic action dispatch.
 public final class MacOSAccessibilityProvider: AccessibilityProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var liveElements: [String: AXUIElement] = [:]
+
     public init() {}
 
     public func isAccessibilityTrusted() async -> Bool {
@@ -200,15 +203,61 @@ public final class MacOSAccessibilityProvider: AccessibilityProvider, @unchecked
 
         let appElement = AXUIElementCreateApplication(running.processIdentifier)
         var counter = 0
-        return inspectElement(appElement, appName: application, windowTitle: "", depth: 0, maxDepth: maxDepth, counter: &counter)
+        var capturedHandles: [String: AXUIElement] = [:]
+        let nodes = inspectElement(
+            appElement,
+            appName: application,
+            windowTitle: "",
+            depth: 0,
+            maxDepth: maxDepth,
+            counter: &counter,
+            handles: &capturedHandles
+        )
+
+        lock.lock()
+        for (k, v) in capturedHandles {
+            liveElements[k] = v
+        }
+        lock.unlock()
+        return nodes
     }
 
     public func performAction(elementId: String, actionName: String, value: String?) async throws -> Bool {
         guard AXIsProcessTrusted() else {
-            throw GlideError.permissionDenied(scope: "macOS Accessibility", capability: "AXUIElementPerformAction", reason: "Accessibility permission denied.")
+            throw GlideError.permissionDenied(
+                scope: "macOS Accessibility",
+                capability: "AXUIElementPerformAction",
+                reason: "Accessibility permission denied."
+            )
         }
-        // Real AX dispatch binds to focused/resolved AXUIElement; elementId encodes app/index handles at runtime.
-        return !elementId.isEmpty && !actionName.isEmpty
+        lock.lock()
+        let handle = liveElements[elementId]
+        lock.unlock()
+
+        guard let element = handle else {
+            throw GlideError.resourceNotFound("Cached AXUIElement handle '\(elementId)' expired or not found; re-capture accessibility tree.")
+        }
+
+        // Validate element is still enabled before interacting
+        var enabledRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabledRef) == .success,
+           let enabled = enabledRef as? Bool, !enabled {
+            throw GlideError.executionFailed(pathway: .semanticAccessibility, message: "Target UI element '\(elementId)' is disabled.")
+        }
+
+        if let value, actionName == "AXSetValue" || actionName == "type" {
+            let err = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFTypeRef)
+            guard err == .success else {
+                throw GlideError.executionFailed(pathway: .semanticAccessibility, message: "AXUIElementSetAttributeValue failed with AXError \(err.rawValue).")
+            }
+            return true
+        }
+
+        let err = AXUIElementPerformAction(element, actionName as CFString)
+        guard err == .success else {
+            throw GlideError.executionFailed(pathway: .semanticAccessibility, message: "AXUIElementPerformAction(\(actionName)) failed with AXError \(err.rawValue).")
+        }
+        return true
     }
 
     private func inspectElement(
@@ -217,7 +266,8 @@ public final class MacOSAccessibilityProvider: AccessibilityProvider, @unchecked
         windowTitle: String,
         depth: Int,
         maxDepth: Int,
-        counter: inout Int
+        counter: inout Int,
+        handles: inout [String: AXUIElement]
     ) -> [AXElementNode] {
         guard depth <= maxDepth, counter < 400 else { return [] }
         var roleRef: CFTypeRef?
@@ -240,16 +290,41 @@ public final class MacOSAccessibilityProvider: AccessibilityProvider, @unchecked
         AXUIElementCopyActionNames(element, &actionsRef)
         let actions = (actionsRef as? [String]) ?? []
 
+        // Extract screen bounds via AXPosition + AXSize for guidance overlays
+        var rect = AXRect(x: 0, y: 0, width: 0, height: 0)
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
+           AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+           let posVal = posRef, CFGetTypeID(posVal) == AXValueGetTypeID(),
+           let sizeVal = sizeRef, CFGetTypeID(sizeVal) == AXValueGetTypeID() {
+            var pt = CGPoint.zero
+            var sz = CGSize.zero
+            AXValueGetValue(posVal as! AXValue, .cgPoint, &pt)
+            AXValueGetValue(sizeVal as! AXValue, .cgSize, &sz)
+            rect = AXRect(x: Double(pt.x), y: Double(pt.y), width: Double(sz.width), height: Double(sz.height))
+        }
+
         var childrenRef: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef)
         let axChildren = (childrenRef as? [AXUIElement]) ?? []
 
         counter += 1
         let nodeId = "\(appName.lowercased())_\(role.lowercased())_\(counter)"
+        handles[nodeId] = element
+
         var childNodes: [AXElementNode] = []
         if depth < maxDepth {
             for child in axChildren.prefix(40) {
-                childNodes.append(contentsOf: inspectElement(child, appName: appName, windowTitle: currentWindow, depth: depth + 1, maxDepth: maxDepth, counter: &counter))
+                childNodes.append(contentsOf: inspectElement(
+                    child,
+                    appName: appName,
+                    windowTitle: currentWindow,
+                    depth: depth + 1,
+                    maxDepth: maxDepth,
+                    counter: &counter,
+                    handles: &handles
+                ))
             }
         }
 
@@ -260,6 +335,7 @@ public final class MacOSAccessibilityProvider: AccessibilityProvider, @unchecked
             role: role,
             label: label,
             enabled: enabled,
+            frame: rect,
             actions: actions,
             confidence: 0.99,
             children: childNodes

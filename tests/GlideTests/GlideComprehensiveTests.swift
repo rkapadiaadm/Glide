@@ -598,6 +598,198 @@ final class GlideComprehensiveTests: XCTestCase {
         XCTAssertEqual(GlideThemeTokens.settingsSections.count, 15)
         XCTAssertEqual(GlideThemeTokens.onboardingSteps.count, 11)
     }
+
+    // MARK: - 13. Full Wired GlideRuntime E2E (Memory, Mode Switch, Execution, Undo, High-Risk Confirm)
+
+    func testGlideRuntimeEndToEndCommandPipelineAndUndo() async throws {
+        let dbPath = "\(tempRoot!)/runtime.sqlite"
+        let bridge = "\(repoRootPath())/services/browser/browser_bridge.mjs"
+        let runtime = try await GlideRuntime(
+            databasePath: dbPath,
+            browserBridgePath: bridge,
+            pimDirectory: "\(tempRoot!)/pim",
+            repoRoot: repoRootPath(),
+            useNativeEventKit: false
+        )
+        await runtime.authorizeFolder(tempRoot)
+
+        // 1. Remember preference via natural language
+        let memOutcome = await runtime.handleUserCommand("Remember that my flying taxi project uses CAD currency")
+        XCTAssertEqual(memOutcome.status, "memory_updated")
+
+        // 2. Deterministic folder creation + verify + real Undo
+        let folderPath = "\(tempRoot!)/runtime_created_dir"
+        let createOutcome = await runtime.handleUserCommand("Create folder \(folderPath)")
+        XCTAssertEqual(createOutcome.status, "completed")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folderPath))
+
+        let undoOutcome = await runtime.handleUserCommand("Undo the last change")
+        XCTAssertEqual(undoOutcome.status, "completed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderPath))
+
+        // 3. Switch operating mode via voice/text command
+        let modeOutcome = await runtime.handleUserCommand("Switch to private mode")
+        XCTAssertEqual(modeOutcome.status, "mode_switched")
+        XCTAssertEqual(modeOutcome.newOperatingMode, .privateSession)
+
+        // 4. Private mode refuses storing new persistent memories
+        let blockedMem = await runtime.handleUserCommand("Remember that this should never persist")
+        XCTAssertEqual(blockedMem.status, "error")
+
+        await runtime.shutdown()
+    }
+
+    // MARK: - 14. SQLite Migration v2, Retention Pruning & Corruption Recovery
+
+    func testSQLiteCorruptionRecoveryAndRetentionPruning() async throws {
+        let dbPath = "\(tempRoot!)/corrupt_test.sqlite"
+        let backupPath = "\(tempRoot!)/corrupt_test.sqlite.bak"
+
+        do {
+            let db = try SQLiteDatabase(path: dbPath)
+            try await GlideDatabaseMigrations.bootstrap(database: db, repoRoot: repoRootPath())
+            let mem = MemoryEngine(database: db)
+            _ = try await mem.remember(category: .preference, key: "keep_me", content: "Persistent preference survives corruption")
+            _ = try await mem.remember(category: .shortTerm, key: "expired_note", content: "Old temp note", expiresAt: "2020-01-01T00:00:00Z")
+
+            // Prune expired memories via retention policy
+            let pruned = try await GlideDatabaseMigrations.enforceRetentionPolicies(database: db)
+            XCTAssertGreaterThanOrEqual(pruned, 1)
+
+            // Create clean backup
+            try await db.backup(to: backupPath)
+        }
+
+        // Corrupt the live SQLite file with invalid bytes
+        try Data("CORRUPT_DATABASE_PAYLOAD_NOT_SQLITE".utf8).write(to: URL(fileURLWithPath: dbPath))
+
+        // Open with automatic corruption quarantine + backup restore
+        let (recoveredDB, didRecover) = try await GlideDatabaseMigrations.openWithCorruptionRecovery(
+            path: dbPath,
+            backupPath: backupPath,
+            repoRoot: repoRootPath()
+        )
+        XCTAssertTrue(didRecover)
+        let intact = try await recoveredDB.integrityCheck()
+        XCTAssertTrue(intact)
+        let recoveredMem = MemoryEngine(database: recoveredDB)
+        let remaining = try await recoveredMem.listMemories()
+        XCTAssertTrue(remaining.contains { $0.key == "keep_me" })
+        XCTAssertFalse(remaining.contains { $0.key == "expired_note" })
+    }
+
+    // MARK: - 15. Extended Connectors (Blender, DaVinci/FCP SRT & FCPXML, Safe Scripting Validation)
+
+    func testExtendedCreativeConnectorsAndSafeScriptingValidation() async throws {
+        let blender = BlenderConnector()
+        let bRes = try await blender.execute(GlideAction(type: "blender.generate_scene_script", parameters: [
+            "object_name": "LandingGear", "scale_x": "2.0", "scale_y": "1.5", "scale_z": "0.8"
+        ]))
+        XCTAssertTrue(bRes.verified)
+        XCTAssertTrue(bRes.output["script"]?.contains("LandingGear") == true)
+
+        let video = VideoEditingConnector()
+        let srtPath = "\(tempRoot!)/captions.srt"
+        let srtRes = try await video.execute(GlideAction(type: "video.generate_subtitles_srt", targetResource: srtPath, parameters: [
+            "output_path": srtPath, "lines": "Hello Glide|Think it. Say it. Done."
+        ]))
+        XCTAssertTrue(srtRes.verified)
+        let srtContent = try String(contentsOfFile: srtPath, encoding: .utf8)
+        XCTAssertTrue(srtContent.contains("00:00:00,000 --> 00:00:03,000"))
+
+        let fcpxmlPath = "\(tempRoot!)/edit.fcpxml"
+        let xmlRes = try await video.execute(GlideAction(type: "video.generate_fcpxml_timeline", targetResource: fcpxmlPath, parameters: [
+            "output_path": fcpxmlPath, "project_name": "Launch Demo", "clips": "intro.mov,demo.mov"
+        ]))
+        XCTAssertTrue(xmlRes.verified)
+        let xmlContent = try String(contentsOfFile: fcpxmlPath, encoding: .utf8)
+        XCTAssertTrue(xmlContent.contains("<fcpxml version=\"1.10\">"))
+
+        // Injection-safe AppleScript/Shortcuts validator
+        XCTAssertTrue(AppleScriptShortcutsConnector.isSafeShortcutName("Morning Briefing"))
+        XCTAssertFalse(AppleScriptShortcutsConnector.isSafeShortcutName("Bad; rm -rf /"))
+    }
+
+    // MARK: - 16. Live Loopback OpenAI-Compatible Local Inference Integration
+
+    func testLoopbackOpenAICompatibleProviderAndSecretStoreAuth() async throws {
+        // Launch ephemeral local Python HTTP mock server on 127.0.0.1
+        let serverScript = """
+        import http.server, json, sys
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                if self.path.endswith('/models'):
+                    self.send_response(200); self.end_headers()
+                    self.wfile.write(b'{"data":[{"id":"qwen-3.5-9b-instruct-4bit-mlx"}]}')
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', 0))
+                body = json.loads(self.rfile.read(length))
+                auth = self.headers.get('Authorization', '')
+                resp = {"choices": [{"message": {"content": f"Verified:{body.get('model')}|Auth:{auth}"}}]}
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode())
+        srv = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        print(srv.server_address[1], flush=True)
+        srv.handle_request()
+        srv.handle_request()
+        """
+        let scriptPath = "\(tempRoot!)/mock_llm_server.py"
+        try serverScript.write(toFile: scriptPath, atomically: true, encoding: .utf8)
+
+        let pyBins = ["/opt/pyenv/shims/python3", "/usr/bin/python3", "/opt/homebrew/bin/python3"]
+        guard let pyBin = pyBins.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: pyBin)
+        proc.arguments = [scriptPath]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        try proc.run()
+        defer { if proc.isRunning { proc.terminate() } }
+
+        // Read assigned ephemeral port
+        var portData = Data()
+        while true {
+            let chunk = outPipe.fileHandleForReading.availableData
+            if chunk.isEmpty { break }
+            portData.append(chunk)
+            if portData.contains(0x0A) { break }
+        }
+        let portStr = String(data: portData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let port = Int(portStr), let baseURL = URL(string: "http://127.0.0.1:\(port)/v1") else {
+            XCTFail("Failed to start loopback OpenAI-compatible server")
+            return
+        }
+
+        let secretStore = EphemeralSecretStore()
+        try await secretStore.setSecret("glide-local-test-token", forAccount: "local_llm", service: "com.glide.desktop")
+
+        let provider = OpenAICompatibleProvider(
+            providerId: "local_loopback",
+            isLocal: true,
+            baseURL: baseURL,
+            apiKeyAccount: "local_llm",
+            secretStore: secretStore
+        )
+        let alive = await provider.isAvailable()
+        XCTAssertTrue(alive)
+
+        let router = ModelRouter(hardware: HardwareDetector().detect(), routingMode: .localOnly)
+        await router.registerProvider(provider)
+
+        let response = try await router.infer(InferenceRequest(
+            messages: [InferenceMessage(role: "user", content: "Plan a clean folder organization")],
+            requiredTier: .tier2LocalReasoning,
+            operatingMode: .act
+        ))
+        XCTAssertTrue(response.isLocal)
+        XCTAssertTrue(response.content.contains("Bearer glide-local-test-token"))
+    }
 }
 
 private actor LockedOrderTracker {

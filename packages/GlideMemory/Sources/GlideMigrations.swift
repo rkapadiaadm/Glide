@@ -1,16 +1,21 @@
 import Foundation
 import GlideCore
 
-/// Built-in versioned migrations matching database/migrations/001_initial_schema.sql.
+/// Built-in versioned migrations matching database/migrations/001..002.
 public enum GlideDatabaseMigrations {
     public static func loadAll(repoRoot: String? = nil) -> [DatabaseMigration] {
+        var v1SQL = embeddedSchemaV1
+        var v2SQL = embeddedSchemaV2
         if let root = repoRoot {
-            let path = (root as NSString).appendingPathComponent("database/migrations/001_initial_schema.sql")
-            if let sql = try? String(contentsOfFile: path, encoding: .utf8), !sql.isEmpty {
-                return [DatabaseMigration(version: 1, name: "001_initial_schema", sql: sql)]
-            }
+            let p1 = (root as NSString).appendingPathComponent("database/migrations/001_initial_schema.sql")
+            if let sql = try? String(contentsOfFile: p1, encoding: .utf8), !sql.isEmpty { v1SQL = sql }
+            let p2 = (root as NSString).appendingPathComponent("database/migrations/002_indexes_and_retention.sql")
+            if let sql = try? String(contentsOfFile: p2, encoding: .utf8), !sql.isEmpty { v2SQL = sql }
         }
-        return [DatabaseMigration(version: 1, name: "001_initial_schema", sql: embeddedSchemaV1)]
+        return [
+            DatabaseMigration(version: 1, name: "001_initial_schema", sql: v1SQL),
+            DatabaseMigration(version: 2, name: "002_indexes_and_retention", sql: v2SQL),
+        ]
     }
 
     public static func bootstrap(database: SQLiteDatabase, repoRoot: String? = nil) async throws {
@@ -21,6 +26,84 @@ public enum GlideDatabaseMigrations {
             parameters: [.text("default_user"), .text("Local User"), .text("en_US"), .text(now), .text(now)]
         )
     }
+
+    /// Opens a database with automatic integrity check; if corrupt and a valid backup exists, quarantines
+    /// the corrupt file and restores the backup automatically (Section 22).
+    public static func openWithCorruptionRecovery(
+        path: String,
+        backupPath: String? = nil,
+        repoRoot: String? = nil
+    ) async throws -> (database: SQLiteDatabase, recoveredFromCorruption: Bool) {
+        let fm = FileManager.default
+        if path != ":memory:", fm.fileExists(atPath: path) {
+            let magic = Data("SQLite format 3\0".utf8)
+            let headerOK: Bool
+            if let handle = FileHandle(forReadingAtPath: path) {
+                let prefix = handle.readData(ofLength: 16)
+                try? handle.close()
+                headerOK = prefix.isEmpty || prefix == magic
+            } else {
+                headerOK = false
+            }
+
+            let isHealthy: Bool
+            if headerOK, let probe = try? SQLiteDatabase(path: path), let ok = try? await probe.integrityCheck() {
+                isHealthy = ok
+            } else {
+                isHealthy = false
+            }
+
+            if !isHealthy {
+                let quarantinePath = "\(path).corrupt.\(Int(Date().timeIntervalSince1970))"
+                try? fm.moveItem(atPath: path, toPath: quarantinePath)
+                try? fm.removeItem(atPath: "\(path)-wal")
+                try? fm.removeItem(atPath: "\(path)-shm")
+                if let backupPath, fm.fileExists(atPath: backupPath) {
+                    try fm.copyItem(atPath: backupPath, toPath: path)
+                }
+                let restored = try SQLiteDatabase(path: path)
+                try await bootstrap(database: restored, repoRoot: repoRoot)
+                return (restored, true)
+            }
+        }
+        let db = try SQLiteDatabase(path: path)
+        try await bootstrap(database: db, repoRoot: repoRoot)
+        return (db, false)
+    }
+
+    /// Applies data retention policies by pruning expired memories and aged performance metrics.
+    @discardableResult
+    public static func enforceRetentionPolicies(
+        database: SQLiteDatabase,
+        metricRetentionCutoffISO: String? = nil
+    ) async throws -> Int {
+        let now = GlideClock.nowISO8601()
+        var pruned = 0
+        let expiredRows = try await database.query(
+            "SELECT id FROM memories WHERE expires_at IS NOT NULL AND expires_at <= ? AND is_deleted = 0;",
+            parameters: [.text(now)]
+        )
+        for r in expiredRows {
+            if let id = r["id"]?.stringValue {
+                pruned += try await database.execute("UPDATE memories SET is_deleted = 1, updated_at = ? WHERE id = ?;", parameters: [.text(now), .text(id)])
+                _ = try await database.execute("DELETE FROM memories_fts WHERE memory_id = ?;", parameters: [.text(id)])
+                _ = try await database.execute("DELETE FROM embeddings WHERE memory_id = ?;", parameters: [.text(id)])
+            }
+        }
+        if let cutoff = metricRetentionCutoffISO {
+            pruned += try await database.execute("DELETE FROM performance_metrics WHERE recorded_at < ?;", parameters: [.text(cutoff)])
+        }
+        return pruned
+    }
+
+    public static let embeddedSchemaV2: String = """
+    PRAGMA foreign_keys = ON;
+    CREATE INDEX IF NOT EXISTS idx_action_history_outcome ON action_history(outcome, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_expires ON memories(expires_at) WHERE expires_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_job_runs_status ON job_runs(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_events_type ON audit_events(event_type, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_task_steps_status ON task_steps(task_id, status);
+    """
 
     /// Embedded copy of 001_initial_schema.sql so standalone binaries and tests work from any directory.
     public static let embeddedSchemaV1: String = """

@@ -10,6 +10,11 @@ echo "==> Running Swift automated test suite..."
 cd "${ROOT_DIR}"
 swift test --parallel
 
+if command -v cargo >/dev/null 2>&1; then
+  echo "==> Running Rust accelerator unit tests (Release)..."
+  cargo test --release --manifest-path "${ROOT_DIR}/native/glide-accel/Cargo.toml"
+fi
+
 echo "==> Running Glide doctor diagnostics..."
 swift run glide doctor
 
