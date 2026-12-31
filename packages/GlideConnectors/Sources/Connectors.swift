@@ -1087,7 +1087,7 @@ public struct NativeAppControlConnector: ApplicationConnector {
             #if os(macOS)
             let opened = await MainActor.run { NSWorkspace.shared.open(url) }
             guard opened else {
-                throw GlideError.executionFailed("macOS could not open '\(rawURL)'.")
+                throw GlideError.executionFailed(pathway: .nativeAPI, message: "macOS could not open '\(rawURL)'.")
             }
             let display = scheme == "file" ? url.lastPathComponent : (url.host ?? rawURL)
             return ActionResult(
@@ -1120,7 +1120,7 @@ public struct NativeAppControlConnector: ApplicationConnector {
             }
             let terminated = running.terminate()
             guard terminated else {
-                throw GlideError.executionFailed("Could not quit \(appName).")
+                throw GlideError.executionFailed(pathway: .nativeAPI, message: "Could not quit \(appName).")
             }
             return ActionResult(
                 actionId: action.id, succeeded: true, pathwayUsed: .nativeAPI,
