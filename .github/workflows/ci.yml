@@ -1,0 +1,78 @@
+name: Glide CI (Apple Silicon macOS + Linux)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  macos-apple-silicon:
+    name: macOS 15 Apple Silicon (Build, Test, Glide.app & DMG)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Swift & Apple Silicon Environment
+        run: |
+          uname -a
+          sysctl -n machdep.cpu.brand_string || true
+          swift --version
+
+      - name: Install Playwright Browser Bridge Dependencies
+        run: |
+          cd services/browser
+          npm ci --no-audit --no-fund
+          npx playwright install chromium
+
+      - name: Build All Swift Targets (including macOS SwiftUI/AppKit GlideApp)
+        run: swift build
+
+      - name: Run Automated Test Suite
+        run: swift test
+
+      - name: Run Glide Doctor & Hardware Diagnostics
+        run: |
+          swift run glide hardware
+          swift run glide doctor
+
+      - name: Assemble Local Development Glide.app and DMG
+        run: ./scripts/build/build_macos_app.sh
+
+      - name: Upload Glide.dmg Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Glide-macOS-arm64-dev-dmg
+          path: dist/Glide-0.1.0-arm64.dmg
+
+  linux-x86_64:
+    name: Ubuntu 24.04 Linux (Core Build, Test & Benchmarks)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install SQLite Dev Headers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev
+
+      - name: Setup Swift 6
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+
+      - name: Install Playwright Browser Bridge Dependencies
+        run: |
+          cd services/browser
+          npm ci --no-audit --no-fund
+          npx playwright install chromium
+
+      - name: Build & Test Core Packages
+        run: |
+          swift build
+          swift test
+
+      - name: Run Doctor & Benchmark Suite
+        run: |
+          swift run glide doctor
+          swift run glide benchmark

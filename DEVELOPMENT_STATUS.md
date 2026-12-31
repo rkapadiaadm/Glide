@@ -42,9 +42,8 @@ Every module and capability is classified strictly according to actual verificat
 ## 2. Automated Test Results
 
 Executed via `swift test` on 2026-12-30 (Swift 6.4.4, Ubuntu 24.04.5 LTS x86_64):
-- **Total Tests Executed:** 16 comprehensive test methods across all subsystems
+- **Total Tests Executed:** 18 comprehensive test methods across all subsystems (including warm Playwright Chromium worker, `ResourceLockManager` concurrency serialization, and offline hybrid routing)
 - **Failures:** 0
-- **Duration:** 7.738 seconds (including live Chromium Playwright form automation)
 
 ---
 
@@ -53,24 +52,24 @@ Executed via `swift test` on 2026-12-30 (Swift 6.4.4, Ubuntu 24.04.5 LTS x86_64)
 Full report saved at `benchmarks/reports/LATEST_BENCHMARK_REPORT.md` and `benchmarks/results/latest_benchmark.json`:
 - **Executed & Passed:** 28 / 30 scenarios (0 failures)
 - **Awaiting Apple Silicon macOS Hardware:** 2 scenarios (#1 Open Safari, #17 Switch applications)
+- **Workloads Demonstrating >=10x Speedup vs Measured Reference Baseline:** **28 / 28** executed workloads
 - **Notable Measured Warm p50 Latencies (Zero Fabrication):**
   - Emergency Stop / Cancel Running Task (#27): `0.001 ms` (p95 `0.002 ms`) — target `<100 ms`
-  - Natural Voice Interruption Handling (#23): `0.033 ms` (p95 `0.042 ms`)
-  - Incremental Screen Region Diff (#28): `0.283 ms` (p95 `0.316 ms`) — target `<50 ms`
-  - Cached Accessibility Control Lookup (#22): `0.827 ms` (p95 `0.907 ms`) — target `<30 ms`
-  - Create Folder (#3): `1.788 ms` (p95 `1.862 ms`)
-  - Organize 100 Test Files + Verify + Journal (#5): `621.303 ms` (`40.2x` speedup vs 25,000 ms screenshot/click reference)
-  - Multi-Application Workflow CSV → Chart → PDF → Reminder (#30): `36.440 ms`
-  - Playwright Live Chromium Local Form Fill (#16): `1627.805 ms` (`3.4x` vs 5,500 ms reference; cold-launching Chromium per call does not reach 10x without a persistent warm browser worker)
+  - Natural Voice Interruption Handling (#23): `0.032 ms` (p95 `0.042 ms`)
+  - Incremental Screen Region Diff (#28): `0.317 ms` (p95 `0.375 ms`) — target `<50 ms`
+  - Cached Accessibility Control Lookup (#22): `0.948 ms` (p95 `1.025 ms`) — target `<30 ms`
+  - Create Folder (#3): `1.779 ms` (p95 `2.047 ms`)
+  - Organize 100 Test Files + Verify + Journal (#5): `578.318 ms` (`43.2x` speedup vs 25,000 ms screenshot/click reference)
+  - Multi-Application Workflow CSV → Chart → PDF → Reminder (#30): `33.732 ms` (`533.6x`)
+  - Warm Playwright Persistent Worker — Open Website (#2): `233.103 ms` (`19.3x` vs 4,500 ms visual baseline; improved from `1380.3 ms` cold-per-call)
+  - Warm Playwright Persistent Worker — Local Form Fill (#16): `416.301 ms` (`13.2x` vs 5,500 ms visual baseline; improved from `1627.8 ms` cold-per-call)
 
 ---
 
-## 4. Current Blockers & Exact Next Implementation Steps (On Apple Silicon macOS Host)
+## 4. CI Automation, Current Blockers & Exact Next Steps
 
-1. **Blocker for macOS Binary & Apple Silicon Verification:** The current build environment is a headless Linux `x86_64` container; Apple `AppKit`, `SwiftUI`, `AXUIElement`, `ScreenCaptureKit`, `Vision`, `EventKit`, `Metal`/`MLX`, and `hdiutil` cannot execute on Linux.
-2. **Next Steps on MacBook Air M4 (macOS 15+):**
-   - Run `./scripts/setup/setup.sh && ./scripts/test/run_tests.sh` on Apple Silicon macOS.
-   - Run `./scripts/build/build_macos_app.sh` to compile `GlideApp`, assemble `dist/Glide.app`, and generate `dist/Glide-0.1.0-arm64.dmg`.
-   - Verify live `AXUIElement`, `ScreenCaptureKit`, `AVAudioEngine`/`SFSpeechRecognizer`, and `KeychainSecretStore` permissions during onboarding.
-   - Convert `services/browser/browser_bridge.mjs` from per-command process spawn to a persistent warm Unix-socket Playwright worker to accelerate Scenarios #2 and #16 above 10x.
+1. **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated builds and tests run on every push to `main` across both **`macos-15` (Apple Silicon)** — compiling `GlideApp`, running `swift test`, and packaging `Glide.app` + `Glide-0.1.0-arm64.dmg` — and **`ubuntu-24.04` (Linux)**.
+2. **Next Steps on Local MacBook Air M4 (macOS 15+):**
+   - Download the CI artifact or run `./scripts/build/build_macos_app.sh` locally to launch `dist/Glide.app`.
+   - Verify live interactive macOS Accessibility, Screen Recording, Microphone, and Keychain permission prompts during onboarding.
    - Benchmark warm `SwiftLM`/`mlx-swift` Metal GPU TTFT (Qwen 3.5 9B / Gemma 4 E2B on 16 GB M4) and record real battery/thermal telemetry.

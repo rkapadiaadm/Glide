@@ -4,8 +4,8 @@
 *.xcodeproj/
 *.xcworkspace/
 DerivedData/
-build/
-dist/
+/build/
+/dist/
 *.dmg
 *.app/
 node_modules/

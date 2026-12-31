@@ -199,13 +199,14 @@ struct GlideCLI {
         let checkpoints = TaskCheckpointStore(database: db)
         let browserBridge = "\(repoRoot)/services/browser/browser_bridge.mjs"
         let localFormURL = "file://\(repoRoot)/tests/fixtures/local_test_form.html"
+        let browserConnector = BrowserAutomationConnector(bridgeScriptPath: browserBridge)
         let connectors = ConnectorRegistry(defaultConnectors: [
             FinderFileConnector(),
             TextEditDocumentConnector(),
             SpreadsheetCSVConnector(),
             CalendarRemindersConnector(localStoreDirectory: "\(workRoot)/pim"),
             AutodeskFusionConnector(),
-            BrowserAutomationConnector(bridgeScriptPath: browserBridge),
+            browserConnector,
             NativeAppControlConnector(),
         ])
         let executor = ExecutionEngine(
@@ -501,6 +502,7 @@ struct GlideCLI {
             results.append(res)
         }
 
+        await browserConnector.shutdown()
         let report = BenchmarkReport(hardware: hardware, results: results)
         let resultsDir = "\(repoRoot)/benchmarks/results"
         let reportsDir = "\(repoRoot)/benchmarks/reports"

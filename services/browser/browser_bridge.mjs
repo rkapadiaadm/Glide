@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import readline from 'node:readline';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -31,7 +32,6 @@ function findChromiumExecutable() {
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
   }
-  // Scan /opt/ms-playwright for bundled chromium
   const pwRoot = '/opt/ms-playwright';
   if (fs.existsSync(pwRoot)) {
     for (const dir of fs.readdirSync(pwRoot)) {
@@ -46,111 +46,160 @@ function findChromiumExecutable() {
   return undefined;
 }
 
-async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8').trim();
-}
-
-async function main() {
-  const raw = await readStdin();
-  if (!raw) {
-    process.stdout.write(JSON.stringify({ ok: false, error: 'Empty IPC request' }));
-    return;
-  }
-  const req = JSON.parse(raw);
+async function handleWithBrowser(browser, req) {
   const { action, parameters = {} } = req;
   const url = parameters.url;
   if (!url) {
-    process.stdout.write(JSON.stringify({ ok: false, error: 'Missing url parameter' }));
-    return;
+    return { ok: false, error: 'Missing url parameter' };
   }
 
-  const pw = loadPlaywright();
-  if (pw) {
-    const executablePath = findChromiumExecutable();
-    const browser = await pw.chromium.launch({
-      headless: true,
-      executablePath,
-      args: ['--no-sandbox', '--disable-dev-shm-usage'],
-    });
-    try {
-      const context = await browser.newContext();
-      const page = await context.newPage();
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
-      const title = await page.title();
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    const title = await page.title();
 
-      if (action === 'browser.open_url' || action === 'browser.inspect_dom') {
-        const elements = await page.evaluate(() => {
-          return Array.from(document.querySelectorAll('a,button,input,select,textarea,[role]')).slice(0, 50).map((el, i) => ({
-            id: el.id || `dom_${i}`,
-            role: el.getAttribute('role') || el.tagName.toLowerCase(),
-            label: el.getAttribute('aria-label') || el.textContent?.trim().slice(0, 60) || el.getAttribute('name') || '',
-            enabled: !el.hasAttribute('disabled'),
-          }));
-        });
-        process.stdout.write(JSON.stringify({
-          ok: true,
-          summary: `Loaded '${title}' with ${elements.length} accessible elements via Playwright DOM.`,
-          output: { title, url, element_count: String(elements.length), elements_json: JSON.stringify(elements) },
+    if (action === 'browser.open_url' || action === 'browser.inspect_dom') {
+      const elements = await page.evaluate(() => {
+        return Array.from(document.querySelectorAll('a,button,input,select,textarea,[role]')).slice(0, 50).map((el, i) => ({
+          id: el.id || `dom_${i}`,
+          role: el.getAttribute('role') || el.tagName.toLowerCase(),
+          label: el.getAttribute('aria-label') || el.textContent?.trim().slice(0, 60) || el.getAttribute('name') || '',
+          enabled: !el.hasAttribute('disabled'),
         }));
-        return;
-      }
-
-      if (action === 'browser.fill_form') {
-        const fields = JSON.parse(parameters.fields_json || '{}');
-        for (const [label, value] of Object.entries(fields)) {
-          const locator = page.getByLabel(label, { exact: false }).first();
-          const tag = await locator.evaluate((el) => el.tagName.toLowerCase());
-          if (tag === 'select') {
-            await locator.selectOption(String(value));
-          } else {
-            await locator.fill(String(value));
-          }
-        }
-        const submitBtn = page.getByRole('button', { name: /save|submit/i }).first();
-        if (await submitBtn.count() > 0) {
-          await submitBtn.click();
-        }
-        const statusText = await page.locator('#status').textContent().catch(() => 'Filled');
-        process.stdout.write(JSON.stringify({
-          ok: true,
-          summary: `Filled ${Object.keys(fields).length} form field(s) via Playwright ARIA labels: ${statusText}`,
-          output: { title, status: String(statusText || ''), fields_filled: String(Object.keys(fields).length) },
-        }));
-        return;
-      }
-
-      process.stdout.write(JSON.stringify({ ok: false, error: `Unsupported browser action: ${action}` }));
-    } finally {
-      await browser.close();
+      });
+      return {
+        ok: true,
+        summary: `Loaded '${title}' with ${elements.length} accessible elements via Playwright DOM.`,
+        output: { title, url, element_count: String(elements.length), elements_json: JSON.stringify(elements) },
+      };
     }
-    return;
-  }
 
-  // Fallback for local file:// fixture DOM inspection when playwright npm package is not yet installed in node_modules
+    if (action === 'browser.fill_form') {
+      const fields = JSON.parse(parameters.fields_json || '{}');
+      for (const [label, value] of Object.entries(fields)) {
+        const locator = page.getByLabel(label, { exact: false }).first();
+        const tag = await locator.evaluate((el) => el.tagName.toLowerCase());
+        if (tag === 'select') {
+          await locator.selectOption(String(value));
+        } else {
+          await locator.fill(String(value));
+        }
+      }
+      const submitBtn = page.getByRole('button', { name: /save|submit/i }).first();
+      if (await submitBtn.count() > 0) {
+        await submitBtn.click();
+      }
+      const statusText = await page.locator('#status').textContent().catch(() => 'Filled');
+      return {
+        ok: true,
+        summary: `Filled ${Object.keys(fields).length} form field(s) via Playwright ARIA labels: ${statusText}`,
+        output: { title, status: String(statusText || ''), fields_filled: String(Object.keys(fields).length) },
+      };
+    }
+
+    return { ok: false, error: `Unsupported browser action: ${action}` };
+  } finally {
+    await context.close();
+  }
+}
+
+function handleLocalFallback(req) {
+  const { parameters = {} } = req;
+  const url = parameters.url || '';
   if (url.startsWith('file://')) {
     const filePath = url.replace('file://', '');
     if (!fs.existsSync(filePath)) {
-      process.stdout.write(JSON.stringify({ ok: false, error: `Local file not found: ${filePath}` }));
-      return;
+      return { ok: false, error: `Local file not found: ${filePath}` };
     }
     const html = fs.readFileSync(filePath, 'utf8');
     const titleMatch = html.match(/<title>(.*?)<\/title>/i);
     const title = titleMatch ? titleMatch[1] : 'Local Page';
     const inputCount = (html.match(/<(input|select|button|textarea)\b/gi) || []).length;
-    process.stdout.write(JSON.stringify({
+    return {
       ok: true,
       summary: `Parsed local DOM '${title}' (${inputCount} controls; install playwright-core for live Chromium).`,
       output: { title, url, element_count: String(inputCount), engine: 'local_dom_fallback' },
-    }));
-    return;
+    };
   }
-
-  process.stdout.write(JSON.stringify({ ok: false, error: 'Playwright runtime not installed. Run: cd services/browser && npm install' }));
+  return { ok: false, error: 'Playwright runtime not installed. Run: cd services/browser && npm install' };
 }
 
-main().catch((err) => {
-  process.stdout.write(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+async function runPersistentWorker() {
+  const pw = loadPlaywright();
+  let browser = null;
+
+  async function ensureBrowser() {
+    if (!pw) return null;
+    if (!browser || !browser.isConnected()) {
+      const executablePath = findChromiumExecutable();
+      browser = await pw.chromium.launch({
+        headless: true,
+        executablePath,
+        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      });
+    }
+    return browser;
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of rl) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let req;
+    try {
+      req = JSON.parse(trimmed);
+    } catch (e) {
+      process.stdout.write(JSON.stringify({ ok: false, error: `Invalid JSON: ${e.message}` }) + '\n');
+      continue;
+    }
+    if (req.action === 'worker.shutdown') {
+      process.stdout.write(JSON.stringify({ ok: true, summary: 'Shutting down warm browser worker.' }) + '\n');
+      break;
+    }
+    try {
+      const activeBrowser = await ensureBrowser();
+      const resp = activeBrowser ? await handleWithBrowser(activeBrowser, req) : handleLocalFallback(req);
+      process.stdout.write(JSON.stringify(resp) + '\n');
+    } catch (err) {
+      process.stdout.write(JSON.stringify({ ok: false, error: String(err?.message || err) }) + '\n');
+    }
+  }
+
+  if (browser) {
+    await browser.close().catch(() => {});
+  }
+}
+
+async function runOneShot() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) {
+    process.stdout.write(JSON.stringify({ ok: false, error: 'Empty IPC request' }) + '\n');
+    return;
+  }
+  const req = JSON.parse(raw);
+  const pw = loadPlaywright();
+  if (!pw) {
+    process.stdout.write(JSON.stringify(handleLocalFallback(req)) + '\n');
+    return;
+  }
+  const browser = await pw.chromium.launch({
+    headless: true,
+    executablePath: findChromiumExecutable(),
+    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  });
+  try {
+    const resp = await handleWithBrowser(browser, req);
+    process.stdout.write(JSON.stringify(resp) + '\n');
+  } finally {
+    await browser.close();
+  }
+}
+
+const isWorkerMode = process.argv.includes('--worker');
+(isWorkerMode ? runPersistentWorker() : runOneShot()).catch((err) => {
+  process.stdout.write(JSON.stringify({ ok: false, error: String(err?.message || err) }) + '\n');
   process.exit(1);
 });

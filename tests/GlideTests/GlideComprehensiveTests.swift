@@ -528,7 +528,7 @@ final class GlideComprehensiveTests: XCTestCase {
         XCTAssertEqual(resp.output["words"], "5")
     }
 
-    // MARK: - 11. Browser DOM Automation Service (Playwright)
+    // MARK: - 11. Browser DOM Automation Service (Playwright Warm Worker)
 
     func testPlaywrightBrowserAutomationOnLocalHTMLForm() async throws {
         let bridge = "\(repoRootPath())/services/browser/browser_bridge.mjs"
@@ -539,14 +539,56 @@ final class GlideComprehensiveTests: XCTestCase {
         XCTAssertTrue(openRes.verified)
         XCTAssertEqual(openRes.output["title"], "Glide Local Automation Test Form")
 
+        // Warm call reuses persistent Chromium process with isolated BrowserContext
         let fillRes = try await connector.execute(GlideAction(type: "browser.fill_form", parameters: [
             "url": formURL,
             "fields_json": #"{"Full Name":"Ada Lovelace","Project Name":"Glide","Currency":"CAD"}"#,
         ], preferredPathways: [.browserDOM]))
+        await connector.shutdown()
         XCTAssertTrue(fillRes.verified)
+        XCTAssertEqual(fillRes.output["status"], "Saved:Ada Lovelace|Glide|CAD")
+        XCTAssertLessThan(fillRes.durationMs, 1000.0, "Warm Playwright DOM fill should avoid full browser cold boot")
     }
 
-    // MARK: - 12. UI Theme Design System Tokens
+    // MARK: - 12. Resource Lock Serialization, Offline Routing & UI Theme Tokens
+
+    func testResourceLockManagerSerializesCompetingAccess() async throws {
+        let lockMgr = ResourceLockManager()
+        let tracker = LockedOrderTracker()
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await lockMgr.withLock(resource: "/tmp/shared.txt") {
+                    await tracker.append("start-1")
+                    try await Task.sleep(nanoseconds: 25_000_000)
+                    await tracker.append("end-1")
+                }
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: 5_000_000)
+                try await lockMgr.withLock(resource: "/tmp/shared.txt") {
+                    await tracker.append("start-2")
+                    await tracker.append("end-2")
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        let events = await tracker.snapshot()
+        XCTAssertEqual(events, ["start-1", "end-1", "start-2", "end-2"])
+    }
+
+    func testOfflineHybridModeRoutesLocallyWithoutCloud() async throws {
+        let hw = HardwareDetector().detect()
+        let router = ModelRouter(hardware: hw, routingMode: .hybrid)
+        await router.setInternetAvailable(false)
+        let decision = try await router.route(InferenceRequest(
+            messages: [InferenceMessage(role: "user", content: "Summarize my notes")],
+            requiredTier: .tier4CloudAdvanced,
+            operatingMode: .act
+        ))
+        XCTAssertTrue(decision.useLocal, "Offline hybrid mode must stay local when internet is unavailable")
+    }
 
     func testDesignSystemTokensAndOnboardingCompleteness() {
         XCTAssertEqual(GlideThemeTokens.brandName, "Glide")
@@ -556,4 +598,10 @@ final class GlideComprehensiveTests: XCTestCase {
         XCTAssertEqual(GlideThemeTokens.settingsSections.count, 15)
         XCTAssertEqual(GlideThemeTokens.onboardingSteps.count, 11)
     }
+}
+
+private actor LockedOrderTracker {
+    private var items: [String] = []
+    func append(_ s: String) { items.append(s) }
+    func snapshot() -> [String] { items }
 }

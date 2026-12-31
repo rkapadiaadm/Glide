@@ -852,12 +852,18 @@ public struct AutodeskFusionConnector: ApplicationConnector {
     }
 }
 
-/// Playwright Browser DOM automation connector communicating with services/browser/browser_bridge.mjs via JSON IPC.
-public struct BrowserAutomationConnector: ApplicationConnector {
-    public let connectorId = "browser_playwright"
-    public let displayName = "Browser DOM Automation (Playwright)"
+/// Playwright Browser DOM automation connector communicating with a persistent warm Chromium worker
+/// (`services/browser/browser_bridge.mjs --worker`) over newline-delimited JSON IPC for sub-100ms warm DOM execution.
+public actor BrowserAutomationConnector: ApplicationConnector {
+    public nonisolated let connectorId = "browser_playwright"
+    public nonisolated let displayName = "Browser DOM Automation (Playwright)"
     private let bridgeScriptPath: String
-    public let capabilities: [ConnectorCapability] = [
+    private var workerProcess: Process?
+    private var stdinHandle: FileHandle?
+    private var stdoutHandle: FileHandle?
+    private var readBuffer = Data()
+
+    public nonisolated let capabilities: [ConnectorCapability] = [
         ConnectorCapability(actionType: "browser.open_url", description: "Navigate to URL and inspect page title/accessible elements", pathway: .browserDOM, verificationStatus: .implementedAndVerified),
         ConnectorCapability(actionType: "browser.fill_form", description: "Fill accessible form controls by label/role via Playwright", pathway: .browserDOM, verificationStatus: .implementedAndVerified),
         ConnectorCapability(actionType: "browser.inspect_dom", description: "Extract structured accessible elements from DOM", pathway: .browserDOM, verificationStatus: .implementedAndVerified),
@@ -867,44 +873,95 @@ public struct BrowserAutomationConnector: ApplicationConnector {
         self.bridgeScriptPath = bridgeScriptPath
     }
 
-    public func canHandle(actionType: String) -> Bool {
+    public nonisolated func canHandle(actionType: String) -> Bool {
         actionType.hasPrefix("browser.")
     }
 
-    public func execute(_ action: GlideAction) async throws -> ActionResult {
-        let start = GlideClock.monotonicMs()
+    public func shutdown() {
+        if let proc = workerProcess, proc.isRunning {
+            if let input = stdinHandle {
+                input.write(Data("{\"action\":\"worker.shutdown\"}\n".utf8))
+                try? input.close()
+            }
+            proc.terminate()
+        }
+        workerProcess = nil
+        stdinHandle = nil
+        stdoutHandle = nil
+        readBuffer.removeAll()
+    }
+
+    private func ensureWarmWorker() throws {
+        if let proc = workerProcess, proc.isRunning, stdinHandle != nil, stdoutHandle != nil {
+            return
+        }
         guard FileManager.default.fileExists(atPath: bridgeScriptPath) else {
             throw GlideError.resourceNotFound("Playwright browser bridge not found at \(bridgeScriptPath).")
         }
-
-        let nodePaths = ["/opt/nvm/current/bin/node", "/usr/local/bin/node", "/opt/homebrew/bin/node", "/usr/bin/node"]
+        let nodePaths = [
+            "/opt/nvm/current/bin/node",
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "/usr/bin/node",
+        ]
         guard let nodeBin = nodePaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             throw GlideError.unsupportedOnPlatform("Node.js runtime not found for Playwright browser bridge.")
         }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: nodeBin)
-        process.arguments = [bridgeScriptPath]
-        let stdinPipe = Pipe()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardInput = stdinPipe
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
+        process.arguments = [bridgeScriptPath, "--worker"]
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardInput = inPipe
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+        try process.run()
+
+        self.workerProcess = process
+        self.stdinHandle = inPipe.fileHandleForWriting
+        self.stdoutHandle = outPipe.fileHandleForReading
+        self.readBuffer.removeAll()
+    }
+
+    private func readNextLine() throws -> Data {
+        guard let outHandle = stdoutHandle else {
+            throw GlideError.executionFailed(pathway: .browserDOM, message: "Browser worker stdout closed.")
+        }
+        let newline: UInt8 = 0x0A
+        while true {
+            if let nlIndex = readBuffer.firstIndex(of: newline) {
+                let line = readBuffer.prefix(upTo: nlIndex)
+                readBuffer.removeSubrange(...nlIndex)
+                return Data(line)
+            }
+            let chunk = outHandle.availableData
+            if chunk.isEmpty {
+                throw GlideError.executionFailed(pathway: .browserDOM, message: "Warm Playwright worker exited unexpectedly.")
+            }
+            readBuffer.append(chunk)
+        }
+    }
+
+    public func execute(_ action: GlideAction) async throws -> ActionResult {
+        let start = GlideClock.monotonicMs()
+        try ensureWarmWorker()
+        guard let inHandle = stdinHandle else {
+            throw GlideError.executionFailed(pathway: .browserDOM, message: "Warm Playwright worker stdin unavailable.")
+        }
 
         let payload: [String: Any] = ["action": action.type, "parameters": action.parameters]
-        let reqData = try JSONSerialization.data(withJSONObject: payload)
-        try process.run()
-        stdinPipe.fileHandleForWriting.write(reqData)
-        stdinPipe.fileHandleForWriting.write(Data("\n".utf8))
-        try stdinPipe.fileHandleForWriting.close()
-        process.waitUntilExit()
+        var reqData = try JSONSerialization.data(withJSONObject: payload)
+        reqData.append(0x0A)
+        inHandle.write(reqData)
 
-        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else {
-            let errText = String(data: errData, encoding: .utf8) ?? "Unknown browser bridge error"
-            throw GlideError.executionFailed(pathway: .browserDOM, message: errText)
+        let lineData: Data
+        do {
+            lineData = try readNextLine()
+        } catch {
+            shutdown()
+            throw error
         }
 
         struct BridgeResp: Decodable {
@@ -913,7 +970,7 @@ public struct BrowserAutomationConnector: ApplicationConnector {
             let output: [String: String]?
             let error: String?
         }
-        let resp = try JSONDecoder().decode(BridgeResp.self, from: outData)
+        let resp = try JSONDecoder().decode(BridgeResp.self, from: lineData)
         guard resp.ok else {
             throw GlideError.executionFailed(pathway: .browserDOM, message: resp.error ?? "Browser automation failed")
         }
